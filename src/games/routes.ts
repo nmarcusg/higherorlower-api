@@ -47,12 +47,16 @@ export function createGamesRouter({ prisma, runtime, env }: GamesRouterDeps): Ro
     answerRateLimit(env),
     requireGameToken,
     async (req, res, next) => {
+      // Captured on ingress for diagnostics; queue-processing time stays authoritative.
+      const receivedAt = Date.now();
       try {
         const { id } = sessionIdParamSchema.parse(req.params);
         const body = submitAnswerSchema.parse(req.body);
         const view = await submitAnswer(prisma, runtime, id, tokenHashOf(res), body);
+        logAnswer(res, receivedAt, 'answer processed');
         res.json(view);
       } catch (err) {
+        logAnswer(res, receivedAt, 'answer rejected');
         next(err);
       }
     },
@@ -79,6 +83,15 @@ export function createGamesRouter({ prisma, runtime, env }: GamesRouterDeps): Ro
   });
 
   return router;
+}
+
+function logAnswer(
+  res: { locals: Record<string, unknown> },
+  receivedAt: number,
+  message: string,
+): void {
+  const log = res.locals.log as { info?: (obj: unknown, msg?: string) => void } | undefined;
+  log?.info?.({ receivedAt, processingMs: Date.now() - receivedAt }, message);
 }
 
 function tokenHashOf(res: { locals: Record<string, unknown> }): string {
