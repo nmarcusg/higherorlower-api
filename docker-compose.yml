@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:16
+    container_name: higherlower_dev_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: higherlower_dev
+    ports:
+      - "5433:5432"
+    volumes:
+      - higherlower_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d higherlower_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  higherlower_pgdata:

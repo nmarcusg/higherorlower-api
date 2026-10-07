@@ -1,0 +1,90 @@
+import { z } from 'zod';
+
+/**
+ * Environment validation.
+ *
+ * Validation happens lazily via {@link loadEnv} so that pure modules (the game
+ * engine) and their tests never need database credentials or a full environment.
+ * Errors never echo raw values; only field names and a redacted message are
+ * reported.
+ */
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  DATABASE_URL: z.string().min(1),
+  FRONTEND_ORIGINS: z.string().default(''),
+  GAME_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(3650).default(7),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(300),
+  RATE_LIMIT_SESSION_MAX: z.coerce.number().int().min(1).default(20),
+  RATE_LIMIT_ANSWER_MAX: z.coerce.number().int().min(1).default(600),
+  LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
+  // Placeholders only. Unused in this HTTP-only pass.
+  APPWRITE_ENDPOINT: z.string().optional(),
+  APPWRITE_PROJECT_ID: z.string().optional(),
+  APPWRITE_API_KEY: z.string().optional(),
+  // Live provider import only; fixtures never need this.
+  TMDB_API_KEY: z.string().optional(),
+});
+
+export type Env = {
+  nodeEnv: 'development' | 'test' | 'production';
+  port: number;
+  databaseUrl: string;
+  frontendOrigins: string[];
+  gameTokenTtlDays: number;
+  rateLimit: {
+    windowMs: number;
+    max: number;
+    sessionMax: number;
+    answerMax: number;
+  };
+  logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
+  appwrite: {
+    endpoint?: string;
+    projectId?: string;
+    apiKey?: string;
+  };
+  tmdbApiKey?: string;
+};
+
+function formatEnvError(error: z.ZodError): string {
+  const lines = error.issues.map((issue) => {
+    const path = issue.path.join('.') || '(root)';
+    // Strip anything after "received" so a malformed value can never be echoed.
+    const message = issue.message.replace(/\breceived\b.*$/i, '').trim() || issue.code;
+    return ` - ${path}: ${message}`;
+  });
+  return `Invalid environment configuration:\n${lines.join('\n')}`;
+}
+
+export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
+  const parsed = EnvSchema.safeParse(source);
+  if (!parsed.success) {
+    throw new Error(formatEnvError(parsed.error));
+  }
+  const e = parsed.data;
+  return {
+    nodeEnv: e.NODE_ENV,
+    port: e.PORT,
+    databaseUrl: e.DATABASE_URL,
+    frontendOrigins: e.FRONTEND_ORIGINS.split(',')
+      .map((origin) => origin.trim())
+      .filter((origin) => origin.length > 0),
+    gameTokenTtlDays: e.GAME_TOKEN_TTL_DAYS,
+    rateLimit: {
+      windowMs: e.RATE_LIMIT_WINDOW_MS,
+      max: e.RATE_LIMIT_MAX,
+      sessionMax: e.RATE_LIMIT_SESSION_MAX,
+      answerMax: e.RATE_LIMIT_ANSWER_MAX,
+    },
+    logLevel: e.LOG_LEVEL,
+    appwrite: {
+      endpoint: e.APPWRITE_ENDPOINT || undefined,
+      projectId: e.APPWRITE_PROJECT_ID || undefined,
+      apiKey: e.APPWRITE_API_KEY || undefined,
+    },
+    tmdbApiKey: e.TMDB_API_KEY || undefined,
+  };
+}
