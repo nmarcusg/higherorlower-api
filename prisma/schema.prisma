@@ -41,6 +41,7 @@ enum GameSessionStatus {
 }
 
 enum GameResultStatus {
+  ACTIVE
   FINALIZED
   ABANDONED
 }
@@ -118,7 +119,7 @@ model GameResult {
   status             GameResultStatus
   score              Int              @default(0)
   eliminated         Boolean          @default(false)
-  finishedAt         DateTime
+  finishedAt         DateTime?
   createdAt          DateTime         @default(now())
 
   session GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)

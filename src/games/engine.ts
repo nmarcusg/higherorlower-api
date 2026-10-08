@@ -22,6 +22,11 @@ export const TIME_ATTACK_WRONG_PENALTY_MS = 5_000;
 /** The cap applies to remaining time, not total run duration. */
 export const TIME_ATTACK_MAX_REMAINING_MS = 999_000;
 
+/** How long an answered-question receipt stays cached, by default. */
+export const DEFAULT_RECEIPT_RETENTION_MS = 300_000;
+/** Maximum number of answer receipts kept in memory, by default. */
+export const DEFAULT_MAX_RECEIPTS = 100;
+
 export interface EngineItem {
   id: string;
   name: string;
@@ -117,6 +122,10 @@ export interface GameEngineConfig {
   startTime: number;
   /** Optional deterministic RNG in [0, 1); defaults to Math.random. */
   rng?: () => number;
+  /** Receipts older than this are eligible for trimming. Injectable for tests. */
+  receiptRetentionMs?: number;
+  /** Upper bound on retained receipts. Injectable for tests. */
+  maxReceipts?: number;
 }
 
 interface InternalQuestion {
@@ -124,6 +133,12 @@ interface InternalQuestion {
   left: EngineItem;
   right: EngineItem;
   correctChoice: Choice;
+}
+
+/** A cached answer receipt plus the processing time it was accepted at. */
+interface StoredReceipt {
+  result: EngineAnswerResult;
+  answeredAt: number;
 }
 
 function correctChoiceFor(left: EngineItem, right: EngineItem): Choice {
@@ -153,8 +168,11 @@ export class GameEngine {
   private _expiresAt: number | null = null;
   private _revealEndsAt: number | null = null;
 
-  private readonly receiptsByRequest = new Map<string, EngineAnswerResult>();
-  private readonly receiptsByQuestion = new Map<string, EngineAnswerResult>();
+  private readonly receiptRetentionMs: number;
+  private readonly maxReceipts: number;
+
+  private readonly receiptsByRequest = new Map<string, StoredReceipt>();
+  private readonly receiptsByQuestion = new Map<string, StoredReceipt>();
 
   constructor(config: GameEngineConfig) {
     if (config.items.length < 2) {
@@ -174,6 +192,8 @@ export class GameEngine {
     this.items = config.items;
     this.byId = new Map(config.items.map((item) => [item.id, item]));
     this.rng = config.rng ?? Math.random;
+    this.receiptRetentionMs = config.receiptRetentionMs ?? DEFAULT_RECEIPT_RETENTION_MS;
+    this.maxReceipts = config.maxReceipts ?? DEFAULT_MAX_RECEIPTS;
 
     this.pool = this.shuffle(this.items.map((item) => item.id));
     const firstLeftId = this.pool.shift();
@@ -318,11 +338,16 @@ export class GameEngine {
     const cached = this.receiptsByRequest.get(input.requestId);
     if (cached) {
       // Idempotent retry: return the cached receipt without re-scoring.
-      return cached;
+      return cached.result;
     }
 
     if (this.receiptsByQuestion.has(input.questionId)) {
-      throw new EngineError('ALREADY_ANSWERED', 'This question has already been answered.', 409);
+      // A retained receipt for the *current* question is an answer retry; a
+      // retained receipt for an earlier question is stale, not "already answered".
+      if (this.question !== null && this.question.questionId === input.questionId) {
+        throw new EngineError('ALREADY_ANSWERED', 'This question has already been answered.', 409);
+      }
+      throw new EngineError('STALE_QUESTION', 'This question is no longer active.', 409);
     }
 
     if (this._status === 'FINISHED') {
@@ -368,6 +393,12 @@ export class GameEngine {
       this._eliminated = true;
     }
 
+    // Finalize terminal state BEFORE building the receipt so a terminal answer
+    // reports status "FINISHED" and the post-finish stateVersion.
+    if (terminal) {
+      this.finish();
+    }
+
     const result: EngineAnswerResult = {
       questionId: question.questionId,
       requestId: input.requestId,
@@ -386,14 +417,48 @@ export class GameEngine {
       right: publicRevealed(question.right),
     };
 
-    this.receiptsByRequest.set(input.requestId, result);
-    this.receiptsByQuestion.set(question.questionId, result);
-
-    if (terminal) {
-      this.finish();
-    }
+    const stored: StoredReceipt = { result, answeredAt: now };
+    this.receiptsByRequest.set(input.requestId, stored);
+    this.receiptsByQuestion.set(question.questionId, stored);
+    this.trimReceipts(now);
 
     return result;
+  }
+
+  /**
+   * Bound receipt memory. Never trims the current question's receipt so retries
+   * during reveal stay cached; otherwise keeps at most `maxReceipts` recent
+   * answers and nothing older than `receiptRetentionMs`.
+   */
+  private trimReceipts(now: number): void {
+    const currentQuestionId = this.question?.questionId ?? null;
+    const cutoff = now - this.receiptRetentionMs;
+
+    const retained: Array<[string, StoredReceipt]> = [];
+    for (const [requestId, stored] of [...this.receiptsByRequest.entries()]) {
+      const isCurrent = stored.result.questionId === currentQuestionId;
+      if (!isCurrent && stored.answeredAt < cutoff) {
+        this.deleteReceipt(requestId, stored.result.questionId);
+        continue;
+      }
+      retained.push([requestId, stored]);
+    }
+
+    let excess = retained.length - this.maxReceipts;
+    for (const [requestId, stored] of retained) {
+      if (excess <= 0) break;
+      if (stored.result.questionId === currentQuestionId) continue;
+      this.deleteReceipt(requestId, stored.result.questionId);
+      excess -= 1;
+    }
+  }
+
+  private deleteReceipt(requestId: string, questionId: string): void {
+    this.receiptsByRequest.delete(requestId);
+    const byQuestion = this.receiptsByQuestion.get(questionId);
+    if (byQuestion?.result.requestId === requestId) {
+      this.receiptsByQuestion.delete(questionId);
+    }
   }
 
   /**
@@ -401,27 +466,28 @@ export class GameEngine {
    * when the visible state changed. Never advances a finished session.
    */
   sweep(now: number): boolean {
+    let changed = false;
+
     if (this._status === 'RUNNING' && this.mode === 'TIME_ATTACK' && this._expiresAt !== null && now >= this._expiresAt) {
       this.finish();
-      return true;
-    }
-
-    if (this._phase === 'REVEAL' && this._revealEndsAt !== null && now >= this._revealEndsAt) {
+      changed = true;
+    } else if (this._phase === 'REVEAL' && this._revealEndsAt !== null && now >= this._revealEndsAt) {
       if (this._status === 'FINISHED') {
         this._phase = 'FINISHED';
         this._stateVersion += 1;
-        return true;
-      }
-      // Time Attack may have expired mid-reveal; finish without opening another question.
-      if (this.mode === 'TIME_ATTACK' && this._expiresAt !== null && now >= this._expiresAt) {
+        changed = true;
+      } else if (this.mode === 'TIME_ATTACK' && this._expiresAt !== null && now >= this._expiresAt) {
+        // Time Attack may have expired mid-reveal; finish without opening another question.
         this.finish();
-        return true;
+        changed = true;
+      } else {
+        this.advance();
+        changed = true;
       }
-      this.advance();
-      return true;
     }
 
-    return false;
+    this.trimReceipts(now);
+    return changed;
   }
 
   private advance(): void {

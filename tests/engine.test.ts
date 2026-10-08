@@ -8,9 +8,26 @@ import {
   TIME_ATTACK_REVEAL_CORRECT_MS,
   TIME_ATTACK_REVEAL_WRONG_MS,
   type Choice,
+  type EngineAnswerResult,
   type EngineItem,
   type EnginePublicState,
 } from '../src/games/engine';
+
+function tightEngine(
+  mode: 'CLASSIC' | 'TIME_ATTACK',
+  items: EngineItem[],
+  options: { maxReceipts: number; receiptRetentionMs: number },
+): GameEngine {
+  return new GameEngine({
+    sessionId: 's1',
+    mode,
+    items,
+    startTime: 0,
+    rng: () => 0.42,
+    maxReceipts: options.maxReceipts,
+    receiptRetentionMs: options.receiptRetentionMs,
+  });
+}
 
 function makeItems(count = 6): EngineItem[] {
   return Array.from({ length: count }, (_, index) => {
@@ -339,5 +356,105 @@ describe('answer idempotency', () => {
         CLASSIC_REVEAL_MS,
       ),
     ).toThrowError(/no longer active/);
+  });
+});
+
+describe('terminal receipts and bounded receipt memory', () => {
+  it('returns a FINISHED receipt for a terminal Classic answer and caches the identical object', () => {
+    const items = makeItems();
+    const engine = newEngine('CLASSIC', items);
+    const state = engine.publicState(0);
+
+    const first = engine.answer(
+      { questionId: state.questionId!, choice: opposite(correctChoice(state, items)), requestId: 'term' },
+      0,
+    );
+    expect(first.correct).toBe(false);
+    expect(first.status).toBe('FINISHED');
+    expect(first.phase).toBe('REVEAL');
+    expect(first.stateVersion).toBe(engine.stateVersion);
+
+    const retry = engine.answer(
+      { questionId: state.questionId!, choice: opposite(correctChoice(state, items)), requestId: 'term' },
+      10,
+    );
+    expect(retry).toEqual(first);
+    expect(retry.status).toBe('FINISHED');
+    expect(engine.score).toBe(0);
+  });
+
+  it('returns a FINISHED receipt when a Time Attack wrong answer exhausts the clock', () => {
+    const items = makeItems();
+    const engine = newEngine('TIME_ATTACK', items);
+    let now = 0;
+    let terminal: EngineAnswerResult | null = null;
+    let guard = 0;
+    while (!engine.isFinished() && guard < 40) {
+      guard += 1;
+      const state = engine.publicState(now);
+      const result = engine.answer(
+        { questionId: state.questionId!, choice: opposite(correctChoice(state, items)), requestId: `w${guard}` },
+        now,
+      );
+      if (result.expiresAt !== null && result.expiresAt <= now) {
+        terminal = result;
+        break;
+      }
+      now = result.revealEndsAt!;
+      engine.sweep(now);
+    }
+    expect(terminal).not.toBeNull();
+    expect(terminal!.status).toBe('FINISHED');
+    expect(engine.isFinished()).toBe(true);
+  });
+
+  it('keeps the current question receipt cached during reveal despite tight limits', () => {
+    const items = makeItems();
+    const engine = tightEngine('CLASSIC', items, { maxReceipts: 1, receiptRetentionMs: 1 });
+    const state = engine.publicState(0);
+    const choice = correctChoice(state, items);
+
+    const first = engine.answer({ questionId: state.questionId!, choice, requestId: 'cur' }, 0);
+    const retry = engine.answer({ questionId: state.questionId!, choice, requestId: 'cur' }, 1_000);
+
+    expect(retry).toEqual(first);
+    expect(engine.score).toBe(1);
+  });
+
+  it('trims old receipts and rejects a stale retry without re-scoring', () => {
+    const items = makeItems();
+    const engine = tightEngine('CLASSIC', items, { maxReceipts: 2, receiptRetentionMs: 50 });
+    let now = 0;
+    for (let k = 0; k < 5; k += 1) {
+      const state = engine.publicState(now);
+      engine.answer(
+        { questionId: state.questionId!, choice: correctChoice(state, items), requestId: `r${k}` },
+        now,
+      );
+      now += CLASSIC_REVEAL_MS;
+      engine.sweep(now);
+    }
+    expect(engine.score).toBe(5);
+
+    // q1's receipt was trimmed long ago; a retried request cannot score again.
+    expect(() =>
+      engine.answer({ questionId: 'q1', choice: 'HIGHER', requestId: 'r0' }, now),
+    ).toThrowError(/no longer active/);
+    expect(engine.score).toBe(5);
+  });
+
+  it('rejects a different answer for a still-current question as ALREADY_ANSWERED', () => {
+    const items = makeItems();
+    const engine = tightEngine('CLASSIC', items, { maxReceipts: 2, receiptRetentionMs: 50 });
+    const state = engine.publicState(0);
+    const choice = correctChoice(state, items);
+    engine.answer({ questionId: state.questionId!, choice, requestId: 'a' }, 0);
+
+    expect(() =>
+      engine.answer(
+        { questionId: state.questionId!, choice: opposite(choice), requestId: 'b' },
+        10,
+      ),
+    ).toThrowError(/already been answered/);
   });
 });

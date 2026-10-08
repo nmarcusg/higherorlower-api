@@ -9,8 +9,15 @@ import {
   type FinalizePayload,
   type SessionFinalizer,
 } from '../src/games/runtime';
-import { createPrismaFinalizer, createSoloSession, endSession } from '../src/games/service';
-import { seedSyntheticFixtures } from '../prisma/seed';
+import {
+  cancelOrphanedSessions,
+  createPrismaFinalizer,
+  createSoloSession,
+  endSession,
+  getSessionState,
+} from '../src/games/service';
+import { loadFixtures, seedSyntheticFixtures } from '../prisma/seed';
+import { isValidItemValue } from '../src/playsets/imports';
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 
@@ -20,7 +27,13 @@ const testEnv: Env = {
   databaseUrl: process.env.DATABASE_URL ?? '',
   frontendOrigins: [],
   gameTokenTtlDays: 7,
-  rateLimit: { windowMs: 60_000, max: 100_000, sessionMax: 100_000, answerMax: 100_000 },
+  rateLimit: {
+    windowMs: 60_000,
+    max: 100_000,
+    sessionMax: 100_000,
+    answerMax: 100_000,
+    readMax: 100_000,
+  },
   logLevel: 'fatal',
   appwrite: {},
   tmdbApiKey: undefined,
@@ -54,6 +67,7 @@ describe.skipIf(!hasDb)('HTTP API against PostgreSQL', () => {
     prisma = new PrismaClient();
     await prisma.gameResult.deleteMany();
     await prisma.gameSession.deleteMany();
+    await prisma.playset.deleteMany({ where: { id: { in: ['test-private', 'test-unlisted'] } } });
     await seedSyntheticFixtures(prisma);
 
     runtime = new GameRuntime({
@@ -116,6 +130,68 @@ describe.skipIf(!hasDb)('HTTP API against PostgreSQL', () => {
     const ready = await fetch(`${baseUrl}/api/v1/ready`);
     expect(ready.status).toBe(200);
     expect(await ready.json()).toEqual({ status: 'ready' });
+  });
+
+  it('rate-limits strictly per actor and returns the 429 error envelope', async () => {
+    const tightEnv: Env = {
+      ...testEnv,
+      rateLimit: {
+        windowMs: 60_000,
+        max: 100_000,
+        sessionMax: 100_000,
+        answerMax: 2,
+        readMax: 2,
+      },
+    };
+    const tightApp = createApp({ env: tightEnv, prisma, runtime });
+    const tightServer = createServer(tightApp);
+    await new Promise<void>((resolve) => {
+      tightServer.listen(0, '127.0.0.1', resolve);
+    });
+    const tightUrl = `http://127.0.0.1:${(tightServer.address() as AddressInfo).port}`;
+
+    const createOn = async (): Promise<CreateResponse> => {
+      const res = await fetch(`${tightUrl}/api/v1/sessions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ playsetId: 'system-movies', mode: 'CLASSIC' }),
+      });
+      expect(res.status).toBe(201);
+      return (await res.json()) as CreateResponse;
+    };
+    const readState = (sessionId: string, token: string): Promise<Response> =>
+      fetch(`${tightUrl}/api/v1/sessions/${sessionId}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+    try {
+      const a = await createOn();
+      const b = await createOn();
+
+      // The same token (same IP) exhausts its own read bucket.
+      expect((await readState(a.sessionId, a.gameToken)).status).toBe(200);
+      expect((await readState(a.sessionId, a.gameToken)).status).toBe(200);
+
+      const limited = await readState(a.sessionId, a.gameToken);
+      expect(limited.status).toBe(429);
+      const body = (await limited.json()) as {
+        code: string;
+        message: string;
+        requestId: string;
+      };
+      expect(body.code).toBe('RATE_LIMITED');
+      expect(typeof body.message).toBe('string');
+      expect(typeof body.requestId).toBe('string');
+
+      // Repeated attempts keep the bucket exhausted.
+      expect((await readState(a.sessionId, a.gameToken)).status).toBe(429);
+
+      // A different token from the same IP has an independent bucket.
+      expect((await readState(b.sessionId, b.gameToken)).status).toBe(200);
+      expect((await readState(b.sessionId, b.gameToken)).status).toBe(200);
+    } finally {
+      await new Promise<void>((resolve) => tightServer.close(() => resolve()));
+    }
   });
 
   it('creates a session with a token and hides the answer', async () => {
@@ -298,6 +374,190 @@ describe.skipIf(!hasDb)('HTTP API against PostgreSQL', () => {
     const items = await prisma.playsetItem.count();
     expect(playsets).toBe(4);
     expect(items).toBe(64);
+  });
+
+  it('creates the membership row at creation and finalizes it in place', async () => {
+    const realFinalizer = createPrismaFinalizer(prisma);
+    const localRuntime = new GameRuntime({ finalizer: realFinalizer, sweepIntervalMs: 100_000 });
+    const created = await createSoloSession(
+      prisma,
+      localRuntime,
+      { playsetId: 'system-movies', mode: 'CLASSIC' },
+      7,
+    );
+
+    const active = await prisma.gameResult.findFirst({ where: { sessionId: created.sessionId } });
+    expect(active).not.toBeNull();
+    expect(active!.status).toBe('ACTIVE');
+    expect(active!.finishedAt).toBeNull();
+    expect(active!.score).toBe(0);
+
+    await endSession(prisma, localRuntime, created.sessionId, hashOf(created.gameToken));
+
+    const finalized = await prisma.gameResult.findFirst({ where: { sessionId: created.sessionId } });
+    expect(await prisma.gameResult.count({ where: { sessionId: created.sessionId } })).toBe(1);
+    expect(finalized!.status).toBe('FINALIZED');
+    expect(finalized!.finishedAt).not.toBeNull();
+
+    const sessionRow = await prisma.gameSession.findUnique({ where: { id: created.sessionId } });
+    const expectedExpiry = sessionRow!.finishedAt!.getTime() + 7 * 86_400_000;
+    expect(sessionRow!.credentialExpiresAt.getTime()).toBe(expectedExpiry);
+    expect(finalized!.credentialExpiresAt.getTime()).toBe(expectedExpiry);
+    localRuntime.stop();
+  });
+
+  it('enforces the unique (sessionId, actorId) result constraint', async () => {
+    const created = await createSession();
+    const row = await prisma.gameSession.findUnique({ where: { id: created.sessionId } });
+
+    await expect(
+      prisma.gameResult.create({
+        data: {
+          sessionId: created.sessionId,
+          actorId: row!.hostActorId,
+          nickname: 'Dup',
+          tokenHash: 'a'.repeat(64),
+          credentialExpiresAt: new Date(),
+          status: 'ACTIVE',
+          score: 0,
+          eliminated: false,
+          finishedAt: null,
+        },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('reports CANCELLED for a session cancelled by a restart', async () => {
+    const localRuntime = new GameRuntime({
+      finalizer: createPrismaFinalizer(prisma),
+      sweepIntervalMs: 100_000,
+    });
+    const created = await createSoloSession(
+      prisma,
+      localRuntime,
+      { playsetId: 'system-movies', mode: 'CLASSIC' },
+      7,
+    );
+    localRuntime.stop();
+
+    const cancelled = await cancelOrphanedSessions(prisma);
+    expect(cancelled).toBeGreaterThanOrEqual(1);
+
+    // The shared runtime never knew this session, so this exercises the DB path.
+    const state = await getSessionState(prisma, runtime, created.sessionId, hashOf(created.gameToken));
+    expect(state.status).toBe('CANCELLED');
+    expect(state.phase).toBe('CANCELLED');
+    expect(state.runtimeStatus).toBe('CANCELLED');
+
+    const abandoned = await prisma.gameResult.findFirst({ where: { sessionId: created.sessionId } });
+    expect(abandoned!.status).toBe('ABANDONED');
+  });
+
+  it('returns a terminal FINISHED receipt and an identical retry over HTTP', async () => {
+    const created = await createSession();
+    const correct = await correctChoiceFor(created.state.left!.id, created.state.right!.id);
+    const wrong = correct === 'HIGHER' ? 'LOWER' : 'HIGHER';
+    const body = { questionId: created.state.questionId, choice: wrong, requestId: 'term1' };
+
+    const first = await fetch(`${baseUrl}/api/v1/sessions/${created.sessionId}/answers`, {
+      method: 'POST',
+      headers: authHeaders(created.gameToken),
+      body: JSON.stringify(body),
+    });
+    expect(first.status).toBe(200);
+    const firstJson = (await first.json()) as Record<string, unknown>;
+    expect(firstJson.status).toBe('FINISHED');
+    expect(firstJson.phase).toBe('REVEAL');
+
+    const retry = await fetch(`${baseUrl}/api/v1/sessions/${created.sessionId}/answers`, {
+      method: 'POST',
+      headers: authHeaders(created.gameToken),
+      body: JSON.stringify(body),
+    });
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual(firstJson);
+  });
+
+  it('excludes PRIVATE playsets and rejects their detail and session creation', async () => {
+    await prisma.playset.deleteMany({ where: { id: 'test-private' } });
+    await prisma.playset.create({
+      data: {
+        id: 'test-private',
+        title: 'Private set',
+        description: 'x',
+        metricName: 'm',
+        metricUnit: 'u',
+        visibility: 'PRIVATE',
+        status: 'PUBLISHED',
+        revision: 1,
+        items: {
+          create: [
+            { id: 'test-private-1', name: 'A', value: 1, displayValue: '1', sourceLabel: 't', sortOrder: 0 },
+            { id: 'test-private-2', name: 'B', value: 2, displayValue: '2', sourceLabel: 't', sortOrder: 1 },
+          ],
+        },
+      },
+    });
+
+    const list = await fetch(`${baseUrl}/api/v1/playsets`);
+    const listJson = (await list.json()) as { playsets: { id: string }[] };
+    expect(listJson.playsets.some((p) => p.id === 'test-private')).toBe(false);
+
+    const detail = await fetch(`${baseUrl}/api/v1/playsets/test-private`);
+    expect(detail.status).toBe(404);
+
+    const create = await fetch(`${baseUrl}/api/v1/sessions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ playsetId: 'test-private', mode: 'CLASSIC' }),
+    });
+    expect(create.status).toBe(404);
+  });
+
+  it('serves UNLISTED detail without numeric values and starts a session from it', async () => {
+    await prisma.playset.deleteMany({ where: { id: 'test-unlisted' } });
+    await prisma.playset.create({
+      data: {
+        id: 'test-unlisted',
+        title: 'Unlisted set',
+        description: 'x',
+        metricName: 'm',
+        metricUnit: 'u',
+        visibility: 'UNLISTED',
+        status: 'PUBLISHED',
+        revision: 1,
+        items: {
+          create: [
+            { id: 'test-unlisted-1', name: 'A', value: 11, displayValue: '11 u', sourceLabel: 't', sortOrder: 0 },
+            { id: 'test-unlisted-2', name: 'B', value: 22, displayValue: '22 u', sourceLabel: 't', sortOrder: 1 },
+          ],
+        },
+      },
+    });
+
+    const detail = await fetch(`${baseUrl}/api/v1/playsets/test-unlisted`);
+    expect(detail.status).toBe(200);
+    const detailRaw = await detail.text();
+    expect(detailRaw).not.toContain('"value"');
+    expect(detailRaw).not.toContain('displayValue');
+
+    const created = await createSession('test-unlisted');
+    expect(created.state.left).not.toBeNull();
+    expect((created.state.left as { imageUrl?: string | null }).imageUrl).toBeNull();
+  });
+
+  it('rejects non-finite item values at the import/seed boundary', async () => {
+    expect(isValidItemValue(1.5)).toBe(true);
+    expect(isValidItemValue('1')).toBe(false);
+    expect(isValidItemValue(Number.NaN)).toBe(false);
+    expect(isValidItemValue(Number.POSITIVE_INFINITY)).toBe(false);
+
+    const fixtures = loadFixtures();
+    for (const playset of fixtures.playsets) {
+      for (const item of playset.items) {
+        expect(isValidItemValue(item.value)).toBe(true);
+      }
+    }
   });
 });
 

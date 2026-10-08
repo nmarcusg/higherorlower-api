@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { loadDotEnv } from '../load-env';
 import { loadEnv } from '../env';
 
 /**
@@ -38,6 +39,14 @@ export interface ImportedItem {
   imageUrl: string | null;
   sourceLabel: string;
   sourceYear: number | null;
+}
+
+/**
+ * A comparison value must be a finite number. NaN/Infinity (or any non-number)
+ * would corrupt scoring, so they are rejected at the import/seed boundary.
+ */
+export function isValidItemValue(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
 }
 
 export interface ImportedPlayset {
@@ -279,6 +288,16 @@ export async function runProviderImport(
       continue;
     }
 
+    if (!target.items.every((item) => isValidItemValue(item.value))) {
+      outcomes.push({
+        id: target.id,
+        action: 'skipped',
+        itemCount: target.items.length,
+        reason: 'Provider returned an item without a finite numeric value.',
+      });
+      continue;
+    }
+
     await prisma.$transaction([
       prisma.playset.upsert({
         where: { id: target.id },
@@ -328,6 +347,7 @@ export async function runProviderImport(
 
 async function main(): Promise<void> {
   const force = process.argv.includes('--force');
+  loadDotEnv();
   const env = loadEnv();
   if (!env.tmdbApiKey) {
     throw new Error('TMDB_API_KEY is required for a live provider import.');

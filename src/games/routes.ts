@@ -2,7 +2,7 @@ import { Router } from 'express';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
 import { requireGameToken } from '../middleware/game-auth';
-import { answerRateLimit, sessionCreateRateLimit } from '../middleware/rate-limit';
+import { actorRateLimit, sessionCreateRateLimit } from '../middleware/rate-limit';
 import type { GameRuntime } from './runtime';
 import { createSessionSchema, sessionIdParamSchema, submitAnswerSchema } from './schemas';
 import {
@@ -32,20 +32,26 @@ export function createGamesRouter({ prisma, runtime, env }: GamesRouterDeps): Ro
     }
   });
 
-  router.get('/sessions/:id', requireGameToken, async (req, res, next) => {
-    try {
-      const { id } = sessionIdParamSchema.parse(req.params);
-      const state = await getSessionState(prisma, runtime, id, tokenHashOf(res));
-      res.json(state);
-    } catch (err) {
-      next(err);
-    }
-  });
+  router.get(
+    '/sessions/:id',
+    requireGameToken,
+    actorRateLimit(env, env.rateLimit.readMax),
+    async (req, res, next) => {
+      try {
+        const { id } = sessionIdParamSchema.parse(req.params);
+        const state = await getSessionState(prisma, runtime, id, tokenHashOf(res));
+        res.json(state);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.post(
     '/sessions/:id/answers',
-    answerRateLimit(env),
+    // Auth runs first so the actor limiter keys off the verified token hash only.
     requireGameToken,
+    actorRateLimit(env),
     async (req, res, next) => {
       // Captured on ingress for diagnostics; queue-processing time stays authoritative.
       const receivedAt = Date.now();
@@ -72,15 +78,20 @@ export function createGamesRouter({ prisma, runtime, env }: GamesRouterDeps): Ro
     }
   });
 
-  router.get('/sessions/:id/results', requireGameToken, async (req, res, next) => {
-    try {
-      const { id } = sessionIdParamSchema.parse(req.params);
-      const results = await getResults(prisma, runtime, id, tokenHashOf(res));
-      res.json(results);
-    } catch (err) {
-      next(err);
-    }
-  });
+  router.get(
+    '/sessions/:id/results',
+    requireGameToken,
+    actorRateLimit(env, env.rateLimit.readMax),
+    async (req, res, next) => {
+      try {
+        const { id } = sessionIdParamSchema.parse(req.params);
+        const results = await getResults(prisma, runtime, id, tokenHashOf(res));
+        res.json(results);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   return router;
 }

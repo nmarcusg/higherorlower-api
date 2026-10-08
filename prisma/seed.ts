@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PrismaClient, type PlaysetStatus, type PlaysetVisibility } from '@prisma/client';
+import { loadDotEnv } from '../src/load-env';
+import { isValidItemValue } from '../src/playsets/imports';
 
 /**
  * Idempotent seed of four clearly-labeled synthetic system playsets for offline
@@ -77,6 +79,11 @@ export async function seedSyntheticFixtures(
     });
 
     for (const [index, item] of playset.items.entries()) {
+      if (!isValidItemValue(item.value)) {
+        throw new Error(
+          `Refusing to seed ${playset.id}: item ${item.id} has a non-finite value.`,
+        );
+      }
       const data2 = {
         playsetId: playset.id,
         name: item.name,
@@ -100,6 +107,7 @@ export async function seedSyntheticFixtures(
 }
 
 async function main(): Promise<void> {
+  loadDotEnv();
   const prisma = new PrismaClient();
   try {
     const result = await seedSyntheticFixtures(prisma);

@@ -8,7 +8,9 @@ import {
   GameEngine,
   RULES_VERSION,
   type EngineAnswerResult,
+  type EnginePhase,
   type EnginePublicState,
+  type EngineStatus,
   type GameMode,
 } from './engine';
 import {
@@ -31,8 +33,14 @@ export interface CreateSessionResult {
   state: EnginePublicState;
 }
 
-export interface SessionStateView extends EnginePublicState {
-  runtimeStatus: RuntimeStatus | 'CANCELLED';
+/** CANCELLED/FINALIZING are view states the pure engine never emits. */
+export type SessionPhase = EnginePhase | 'CANCELLED';
+export type SessionStatus = EngineStatus | 'FINALIZING' | 'CANCELLED';
+
+export interface SessionStateView extends Omit<EnginePublicState, 'phase' | 'status'> {
+  phase: SessionPhase;
+  status: SessionStatus;
+  runtimeStatus: RuntimeStatus;
 }
 
 export interface AnswerView extends EngineAnswerResult {
@@ -41,7 +49,7 @@ export interface AnswerView extends EngineAnswerResult {
 
 export interface ResultsView {
   sessionId: string;
-  status: RuntimeStatus | 'CANCELLED';
+  status: RuntimeStatus;
   score: number;
   eliminated: boolean;
   finishedAt: string | null;
@@ -66,10 +74,11 @@ export function createPrismaFinalizer(prisma: PrismaClient): SessionFinalizer {
   return {
     async finalize(payload: FinalizePayload): Promise<void> {
       const finishedAt = new Date(payload.finishedAt);
+      const credentialExpiresAt = new Date(payload.credentialExpiresAt);
       await prisma.$transaction([
         prisma.gameSession.update({
           where: { id: payload.sessionId },
-          data: { status: 'FINISHED', finishedAt },
+          data: { status: 'FINISHED', finishedAt, credentialExpiresAt },
         }),
         prisma.gameResult.upsert({
           where: {
@@ -80,7 +89,7 @@ export function createPrismaFinalizer(prisma: PrismaClient): SessionFinalizer {
             actorId: payload.actorId,
             nickname: payload.nickname,
             tokenHash: payload.tokenHash,
-            credentialExpiresAt: new Date(payload.credentialExpiresAt),
+            credentialExpiresAt,
             status: 'FINALIZED',
             score: payload.score,
             eliminated: payload.eliminated,
@@ -91,6 +100,7 @@ export function createPrismaFinalizer(prisma: PrismaClient): SessionFinalizer {
             eliminated: payload.eliminated,
             status: 'FINALIZED',
             finishedAt,
+            credentialExpiresAt,
           },
         }),
       ]);
@@ -100,11 +110,18 @@ export function createPrismaFinalizer(prisma: PrismaClient): SessionFinalizer {
 
 /** Cancel sessions left RUNNING/FINALIZING by a previous process. */
 export async function cancelOrphanedSessions(prisma: PrismaClient): Promise<number> {
-  const result = await prisma.gameSession.updateMany({
-    where: { status: { in: ['RUNNING', 'FINALIZING'] } },
-    data: { status: 'CANCELLED' },
-  });
-  return result.count;
+  const [sessions] = await prisma.$transaction([
+    prisma.gameSession.updateMany({
+      where: { status: { in: ['RUNNING', 'FINALIZING'] } },
+      data: { status: 'CANCELLED' },
+    }),
+    // Their in-progress membership rows become abandoned in the same transaction.
+    prisma.gameResult.updateMany({
+      where: { status: 'ACTIVE', session: { status: 'CANCELLED' } },
+      data: { status: 'ABANDONED' },
+    }),
+  ]);
+  return sessions.count;
 }
 
 export async function createSoloSession(
@@ -152,21 +169,38 @@ export async function createSoloSession(
     rulesVersion: RULES_VERSION,
   } as unknown as Prisma.InputJsonValue;
 
-  await prisma.gameSession.create({
-    data: {
-      id: sessionId,
-      playsetId: content.playsetId,
-      mode: input.mode,
-      kind: 'SOLO',
-      status: 'RUNNING',
-      rulesVersion: RULES_VERSION,
-      snapshot,
-      hostActorId: actorId,
-      hostTokenHash,
-      credentialExpiresAt: new Date(credentialExpiresAt),
-      settings,
-    },
-  });
+  // Insert membership first, atomically with the session. The unique
+  // (sessionId, actorId) constraint keeps finalization retry-safe.
+  await prisma.$transaction([
+    prisma.gameSession.create({
+      data: {
+        id: sessionId,
+        playsetId: content.playsetId,
+        mode: input.mode,
+        kind: 'SOLO',
+        status: 'RUNNING',
+        rulesVersion: RULES_VERSION,
+        snapshot,
+        hostActorId: actorId,
+        hostTokenHash,
+        credentialExpiresAt: new Date(credentialExpiresAt),
+        settings,
+      },
+    }),
+    prisma.gameResult.create({
+      data: {
+        sessionId,
+        actorId,
+        nickname: 'Guest',
+        tokenHash: hostTokenHash,
+        credentialExpiresAt: new Date(credentialExpiresAt),
+        status: 'ACTIVE',
+        score: 0,
+        eliminated: false,
+        finishedAt: null,
+      },
+    }),
+  ]);
 
   const session: RuntimeSession = {
     sessionId,
@@ -182,6 +216,8 @@ export async function createSoloSession(
     persistence: 'PENDING',
   };
   runtime.register(session);
+  // Session creation counts as participant activity.
+  runtime.touch(sessionId, now);
 
   return { sessionId, gameToken, state: engine.publicState(now) };
 }
@@ -195,13 +231,28 @@ function authorize(session: RuntimeSession, tokenHash: string, now: number): voi
   }
 }
 
-function toRuntimeStatusFromRow(
-  status: string,
-  active: boolean,
-): RuntimeStatus | 'CANCELLED' {
-  if (status === 'FINISHED') return 'FINISHED';
-  if (status === 'CANCELLED') return 'CANCELLED';
-  return active ? 'FINALIZING' : 'CANCELLED';
+interface TerminalView {
+  status: SessionStatus;
+  phase: SessionPhase;
+  runtimeStatus: RuntimeStatus;
+}
+
+/**
+ * Single terminal vocabulary for a session that is no longer live in this
+ * process. An inactive RUNNING row belongs to a dead process, so it reports
+ * CANCELLED rather than pretending to be FINISHED.
+ */
+function toTerminalView(dbStatus: string): TerminalView {
+  switch (dbStatus) {
+    case 'FINISHED':
+      return { status: 'FINISHED', phase: 'FINISHED', runtimeStatus: 'FINISHED' };
+    case 'FINALIZING':
+      return { status: 'FINALIZING', phase: 'FINISHED', runtimeStatus: 'FINALIZING' };
+    case 'CANCELLED':
+      return { status: 'CANCELLED', phase: 'CANCELLED', runtimeStatus: 'CANCELLED' };
+    default:
+      return { status: 'CANCELLED', phase: 'CANCELLED', runtimeStatus: 'CANCELLED' };
+  }
 }
 
 export async function getSessionState(
@@ -215,6 +266,7 @@ export async function getSessionState(
     return getInactiveSessionState(prisma, sessionId, tokenHash);
   }
   authorize(session, tokenHash, runtime.now());
+  runtime.touch(sessionId);
   const state = await runtime.enqueue(
     sessionId,
     (current, now) => {
@@ -235,14 +287,20 @@ async function getInactiveSessionState(
   if (!hashesEqual(row.hostTokenHash, tokenHash)) {
     throw ApiError.forbidden('This game token does not belong to this session.');
   }
-  const result = await prisma.gameResult.findFirst({ where: { sessionId } });
+  if (row.credentialExpiresAt.getTime() <= Date.now()) {
+    throw ApiError.unauthorized('This game token has expired.');
+  }
+  const terminal = toTerminalView(row.status);
+  const result = await prisma.gameResult.findFirst({
+    where: { sessionId, status: 'FINALIZED' },
+  });
   return {
     sessionId,
     questionId: null,
     stateVersion: 0,
     serverNow: runtimeSafeNow(),
-    phase: 'FINISHED',
-    status: 'FINISHED',
+    phase: terminal.phase,
+    status: terminal.status,
     mode: row.mode as GameMode,
     score: result?.score ?? 0,
     expiresAt: null,
@@ -250,7 +308,7 @@ async function getInactiveSessionState(
     revealed: false,
     left: null,
     right: null,
-    runtimeStatus: toRuntimeStatusFromRow(row.status, false),
+    runtimeStatus: terminal.runtimeStatus,
   };
 }
 
@@ -272,9 +330,13 @@ export async function submitAnswer(
     if (!hashesEqual(row.hostTokenHash, tokenHash)) {
       throw ApiError.forbidden('This game token does not belong to this session.');
     }
+    if (row.credentialExpiresAt.getTime() <= Date.now()) {
+      throw ApiError.unauthorized('This game token has expired.');
+    }
     throw ApiError.conflict('This session is no longer active.', 'SESSION_NOT_ACTIVE');
   }
   authorize(session, tokenHash, runtime.now());
+  runtime.touch(sessionId);
   try {
     const result = await runtime.enqueue(sessionId, (current, now) =>
       current.engine.answer(input, now),
@@ -297,6 +359,7 @@ export async function endSession(
     return getInactiveSessionState(prisma, sessionId, tokenHash);
   }
   authorize(session, tokenHash, runtime.now());
+  runtime.touch(sessionId);
   const state = await runtime.enqueue(sessionId, (current, now) => {
     current.engine.end();
     return current.engine.publicState(now);
@@ -317,18 +380,25 @@ export async function getResults(
     if (!hashesEqual(row.hostTokenHash, tokenHash)) {
       throw ApiError.forbidden('This game token does not belong to this session.');
     }
-    const result = await prisma.gameResult.findFirst({ where: { sessionId } });
+    if (row.credentialExpiresAt.getTime() <= Date.now()) {
+      throw ApiError.unauthorized('This game token has expired.');
+    }
+    const terminal = toTerminalView(row.status);
+    const result = await prisma.gameResult.findFirst({
+      where: { sessionId, status: 'FINALIZED' },
+    });
     return {
       sessionId,
-      status: toRuntimeStatusFromRow(row.status, false),
+      status: terminal.runtimeStatus,
       score: result?.score ?? 0,
       eliminated: result?.eliminated ?? false,
-      finishedAt: result ? result.finishedAt.toISOString() : null,
+      finishedAt: result?.finishedAt ? result.finishedAt.toISOString() : null,
       mode: row.mode as GameMode,
     };
   }
 
   authorize(session, tokenHash, runtime.now());
+  runtime.touch(sessionId);
   const status = runtime.statusOf(session);
 
   if (status === 'RUNNING') {
@@ -353,13 +423,15 @@ export async function getResults(
     };
   }
 
-  const result = await prisma.gameResult.findFirst({ where: { sessionId } });
+  const result = await prisma.gameResult.findFirst({
+    where: { sessionId, status: 'FINALIZED' },
+  });
   return {
     sessionId,
     status,
     score: result?.score ?? session.engine.score,
     eliminated: result?.eliminated ?? session.engine.eliminated,
-    finishedAt: result ? result.finishedAt.toISOString() : null,
+    finishedAt: result?.finishedAt ? result.finishedAt.toISOString() : null,
     mode: session.engine.mode,
   };
 }

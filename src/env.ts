@@ -19,6 +19,7 @@ const EnvSchema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(300),
   RATE_LIMIT_SESSION_MAX: z.coerce.number().int().min(1).default(20),
   RATE_LIMIT_ANSWER_MAX: z.coerce.number().int().min(1).default(600),
+  RATE_LIMIT_READ_MAX: z.coerce.number().int().min(1).default(1200),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   // Placeholders only. Unused in this HTTP-only pass.
   APPWRITE_ENDPOINT: z.string().optional(),
@@ -39,6 +40,7 @@ export type Env = {
     max: number;
     sessionMax: number;
     answerMax: number;
+    readMax: number;
   };
   logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
   appwrite: {
@@ -78,6 +80,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
       max: e.RATE_LIMIT_MAX,
       sessionMax: e.RATE_LIMIT_SESSION_MAX,
       answerMax: e.RATE_LIMIT_ANSWER_MAX,
+      readMax: e.RATE_LIMIT_READ_MAX,
     },
     logLevel: e.LOG_LEVEL,
     appwrite: {

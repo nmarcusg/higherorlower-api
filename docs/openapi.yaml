@@ -1,0 +1,556 @@
+openapi: 3.1.0
+info:
+  title: Higher or Lower API
+  version: 0.1.0
+  description: >-
+    Server-authoritative backend for solo Classic and Time Attack Higher or
+    Lower. Guests create a session, receive an opaque game token, and submit
+    answers. The hidden right-hand value is never returned until the reveal.
+servers:
+  - url: /api/v1
+
+tags:
+  - name: System
+  - name: Playsets
+  - name: Sessions
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Liveness probe.
+      responses:
+        '200':
+          description: The process is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+
+  /ready:
+    get:
+      tags: [System]
+      summary: Readiness probe (verifies the database).
+      responses:
+        '200':
+          description: Ready to serve traffic.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ready
+        '503':
+          description: Database unavailable.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: unavailable
+
+  /playsets:
+    get:
+      tags: [Playsets]
+      summary: List published, publicly visible playsets.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: A page of playset summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaysetPage'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /playsets/{id}:
+    get:
+      tags: [Playsets]
+      summary: Playable detail for a PUBLIC or UNLISTED published playset.
+      parameters:
+        - $ref: '#/components/parameters/PlaysetId'
+      responses:
+        '200':
+          description: Playset detail. Numeric values are never exposed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaysetDetail'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /sessions:
+    post:
+      tags: [Sessions]
+      summary: Create a solo session and issue a game token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [playsetId, mode]
+              properties:
+                playsetId:
+                  type: string
+                mode:
+                  $ref: '#/components/schemas/GameMode'
+      responses:
+        '201':
+          description: Session created. The token is returned exactly once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /sessions/{id}:
+    get:
+      tags: [Sessions]
+      summary: Read the current authoritative public state.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Public state (no hidden right value).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionState'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /sessions/{id}/answers:
+    post:
+      tags: [Sessions]
+      summary: Submit an answer for the current question.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [questionId, choice, requestId]
+              properties:
+                questionId:
+                  type: string
+                choice:
+                  $ref: '#/components/schemas/Choice'
+                requestId:
+                  type: string
+                  description: Idempotency key. Repeats return the cached receipt.
+      responses:
+        '200':
+          description: Accepted answer receipt (also returned for a cached retry).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AnswerReceipt'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '409':
+          description: >-
+            ALREADY_ANSWERED, STALE_QUESTION, REVEAL_IN_PROGRESS,
+            SESSION_FINISHED, SESSION_EXPIRED, or SESSION_NOT_ACTIVE.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /sessions/{id}/end:
+    post:
+      tags: [Sessions]
+      summary: Explicitly end the run (idempotent).
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Terminal public state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionState'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /sessions/{id}/results:
+    get:
+      tags: [Sessions]
+      summary: Read final results (FINALIZED scores only).
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Results, public fields only.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Results'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+components:
+  securitySchemes:
+    gameToken:
+      type: http
+      scheme: bearer
+      description: >-
+        Opaque 64-character lowercase hex game token issued at session
+        creation. Store only its hash server-side; send it as a bearer token.
+
+  parameters:
+    PlaysetId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
+        maxLength: 64
+    SessionId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9-]+$'
+        maxLength: 64
+
+  responses:
+    Error:
+      description: A safe error payload.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many requests for this actor/window (code RATE_LIMITED).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: Request body exceeds the 32kb limit (code PAYLOAD_TOO_LARGE).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    GameMode:
+      type: string
+      enum: [CLASSIC, TIME_ATTACK]
+
+    Choice:
+      type: string
+      enum: [HIGHER, LOWER]
+
+    EnginePhase:
+      type: string
+      enum: [AWAITING_ANSWER, REVEAL, FINISHED, CANCELLED]
+
+    EngineStatus:
+      type: string
+      enum: [RUNNING, FINALIZING, FINISHED, CANCELLED]
+
+    RuntimeStatus:
+      type: string
+      enum: [RUNNING, FINALIZING, FINISHED, CANCELLED]
+
+    Error:
+      type: object
+      required: [code, message, requestId]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string
+
+    PublicLeftItem:
+      type: object
+      required: [id, name, imageUrl, displayValue]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        imageUrl:
+          type: [string, 'null']
+        displayValue:
+          type: string
+
+    PublicRightItem:
+      type: object
+      description: The hidden value is absent until the reveal.
+      required: [id, name, imageUrl]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        imageUrl:
+          type: [string, 'null']
+
+    PublicRevealedRightItem:
+      type: object
+      required: [id, name, imageUrl, displayValue]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        imageUrl:
+          type: [string, 'null']
+        displayValue:
+          type: string
+
+    SessionState:
+      type: object
+      required:
+        [sessionId, questionId, stateVersion, serverNow, phase, status, mode,
+         score, expiresAt, revealEndsAt, revealed, left, right, runtimeStatus]
+      properties:
+        sessionId:
+          type: string
+        questionId:
+          type: [string, 'null']
+        stateVersion:
+          type: integer
+        serverNow:
+          type: integer
+          description: Server epoch milliseconds.
+        phase:
+          $ref: '#/components/schemas/EnginePhase'
+        status:
+          $ref: '#/components/schemas/EngineStatus'
+        mode:
+          $ref: '#/components/schemas/GameMode'
+        score:
+          type: integer
+        expiresAt:
+          type: [integer, 'null']
+        revealEndsAt:
+          type: [integer, 'null']
+        revealed:
+          type: boolean
+        left:
+          oneOf:
+            - $ref: '#/components/schemas/PublicLeftItem'
+            - type: 'null'
+        right:
+          oneOf:
+            - $ref: '#/components/schemas/PublicRightItem'
+            - $ref: '#/components/schemas/PublicRevealedRightItem'
+            - type: 'null'
+        runtimeStatus:
+          $ref: '#/components/schemas/RuntimeStatus'
+
+    CreateSessionResponse:
+      type: object
+      required: [sessionId, gameToken, state]
+      properties:
+        sessionId:
+          type: string
+        gameToken:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        state:
+          $ref: '#/components/schemas/SessionState'
+
+    AnswerReceipt:
+      type: object
+      required:
+        [questionId, requestId, choice, correct, correctChoice, score, phase,
+         status, eliminated, stateVersion, serverNow, expiresAt, revealEndsAt,
+         left, right, runtimeStatus]
+      properties:
+        questionId:
+          type: string
+        requestId:
+          type: string
+        choice:
+          $ref: '#/components/schemas/Choice'
+        correct:
+          type: boolean
+        correctChoice:
+          $ref: '#/components/schemas/Choice'
+        score:
+          type: integer
+        phase:
+          $ref: '#/components/schemas/EnginePhase'
+        status:
+          $ref: '#/components/schemas/EngineStatus'
+        eliminated:
+          type: boolean
+        stateVersion:
+          type: integer
+        serverNow:
+          type: integer
+        expiresAt:
+          type: [integer, 'null']
+        revealEndsAt:
+          type: [integer, 'null']
+        left:
+          $ref: '#/components/schemas/PublicLeftItem'
+        right:
+          $ref: '#/components/schemas/PublicRevealedRightItem'
+        runtimeStatus:
+          $ref: '#/components/schemas/RuntimeStatus'
+
+    Results:
+      type: object
+      required: [sessionId, status, score, eliminated, finishedAt, mode]
+      properties:
+        sessionId:
+          type: string
+        status:
+          $ref: '#/components/schemas/RuntimeStatus'
+        score:
+          type: integer
+        eliminated:
+          type: boolean
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        mode:
+          $ref: '#/components/schemas/GameMode'
+
+    PlaysetSummary:
+      type: object
+      required:
+        [id, title, description, metricName, metricUnit, itemCount, revision]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        metricName:
+          type: string
+        metricUnit:
+          type: string
+        itemCount:
+          type: integer
+        revision:
+          type: integer
+
+    PlaysetPreviewItem:
+      type: object
+      description: Preview data only; numeric values are never exposed.
+      required: [id, name, imageUrl, sourceLabel, sourceYear]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        imageUrl:
+          type: [string, 'null']
+        sourceLabel:
+          type: string
+        sourceYear:
+          type: [integer, 'null']
+
+    PlaysetDetail:
+      allOf:
+        - $ref: '#/components/schemas/PlaysetSummary'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/PlaysetPreviewItem'
+
+    PlaysetPage:
+      type: object
+      required: [total, limit, offset, playsets]
+      properties:
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        playsets:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaysetSummary'

@@ -278,3 +278,102 @@ describe('GameRuntime finalization', () => {
     expect(runtime.statusOf(session)).toBe('FINALIZING');
   });
 });
+
+describe('GameRuntime idle expiry and cleanup', () => {
+  it('ends and finalizes an idle session, then cleans it after the grace period', async () => {
+    const clock = new FakeClock(0);
+    const finalizer = new RecordingFinalizer();
+    const runtime = new GameRuntime({
+      finalizer,
+      clock,
+      sleep: async () => undefined,
+      idleTtlMs: 1_000,
+      terminalGraceMs: 5_000,
+    });
+    const items = makeItems();
+    const session = register(runtime, items);
+
+    await runtime.sweepOnce(1_000);
+    expect(session.engine.isFinished()).toBe(false);
+
+    await runtime.sweepOnce(1_001);
+    expect(session.engine.isFinished()).toBe(true);
+    expect(session.persistence).toBe('SAVED');
+    expect(runtime.has('s1')).toBe(true);
+
+    await runtime.sweepOnce(6_002);
+    expect(runtime.has('s1')).toBe(false);
+  });
+
+  it('refreshes activity only on an explicit touch, not on sweeps', async () => {
+    const clock = new FakeClock(0);
+    const finalizer = new RecordingFinalizer();
+    const runtime = new GameRuntime({
+      finalizer,
+      clock,
+      sleep: async () => undefined,
+      idleTtlMs: 1_000,
+      terminalGraceMs: 100_000,
+    });
+    const items = makeItems();
+    const session = register(runtime, items);
+
+    await runtime.sweepOnce(900);
+    expect(session.engine.isFinished()).toBe(false);
+
+    runtime.touch('s1', 900);
+    await runtime.sweepOnce(1_800); // 900 ms since the touch: still active
+    expect(session.engine.isFinished()).toBe(false);
+
+    await runtime.sweepOnce(1_901); // 1001 ms since the touch: idle
+    expect(session.engine.isFinished()).toBe(true);
+  });
+
+  it('cleans a session whose finalization permanently failed', async () => {
+    const clock = new FakeClock(0);
+    const finalizer = new RecordingFinalizer();
+    finalizer.failTimes = 100;
+    const runtime = new GameRuntime({
+      finalizer,
+      clock,
+      sleep: async () => undefined,
+      maxFinalizeAttempts: 2,
+      terminalGraceMs: 0,
+    });
+    const items = makeItems();
+    const session = register(runtime, items);
+
+    await runtime.enqueue('s1', (s, now) => {
+      s.engine.end();
+      return s.engine.publicState(now);
+    });
+    expect(session.persistence).toBe('FAILED');
+
+    await runtime.sweepOnce(1);
+    expect(runtime.has('s1')).toBe(false);
+  });
+
+  it('refreshes credential expiry to finishedAt + credentialTtlMs on finalize', async () => {
+    const clock = new FakeClock(1_000);
+    const finalizer = new RecordingFinalizer();
+    const ttl = 7 * 86_400_000;
+    const runtime = new GameRuntime({
+      finalizer,
+      clock,
+      sleep: async () => undefined,
+      credentialTtlMs: ttl,
+    });
+    const items = makeItems();
+    const session = register(runtime, items);
+
+    clock.advance(5_000);
+    await runtime.enqueue('s1', (s, now) => {
+      s.engine.end();
+      return s.engine.publicState(now);
+    });
+
+    const expected = 1_000 + 5_000 + ttl;
+    expect(session.credentialExpiresAt).toBe(expected);
+    expect(finalizer.calls.at(-1)!.credentialExpiresAt).toBe(expected);
+  });
+});

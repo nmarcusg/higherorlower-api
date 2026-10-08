@@ -65,6 +65,10 @@ export interface RuntimeOptions {
   sweepIntervalMs?: number;
   terminalGraceMs?: number;
   maxFinalizeAttempts?: number;
+  /** Idle solo sessions are ended after this with no participant activity. */
+  idleTtlMs?: number;
+  /** Credentials remain valid for this long after termination. */
+  credentialTtlMs?: number;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -83,6 +87,8 @@ export class GameRuntime {
   private readonly sweepIntervalMs: number;
   private readonly terminalGraceMs: number;
   private readonly maxFinalizeAttempts: number;
+  private readonly idleTtlMs: number;
+  private readonly credentialTtlMs: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private timer: NodeJS.Timeout | null = null;
 
@@ -92,6 +98,8 @@ export class GameRuntime {
     this.sweepIntervalMs = options.sweepIntervalMs ?? 250;
     this.terminalGraceMs = options.terminalGraceMs ?? 30_000;
     this.maxFinalizeAttempts = options.maxFinalizeAttempts ?? 5;
+    this.idleTtlMs = options.idleTtlMs ?? 30 * 60_000;
+    this.credentialTtlMs = options.credentialTtlMs ?? 7 * 86_400_000;
     this.sleep = options.sleep ?? realSleep;
   }
 
@@ -122,6 +130,17 @@ export class GameRuntime {
   }
 
   /**
+   * Record explicit participant activity for a live session. Internal sweeps,
+   * reveal transitions and finalization never call this, so inactivity remains
+   * meaningful for idle cleanup.
+   */
+  touch(sessionId: string, atTime?: number): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    session.lastActivityAt = atTime ?? this.clock.now();
+  }
+
+  /**
    * Serialize a command on the session queue. `atTime` overrides the processing
    * time (used by deterministic sweeps); otherwise the clock is read at dequeue.
    */
@@ -138,7 +157,6 @@ export class GameRuntime {
       .catch(() => undefined)
       .then(async () => {
         const now = atTime ?? this.clock.now();
-        session.lastActivityAt = now;
         try {
           return await task(session, now);
         } finally {
@@ -164,7 +182,14 @@ export class GameRuntime {
       await this.enqueue(
         session.sessionId,
         (current) => {
-          const didChange = current.engine.sweep(now);
+          let didChange = false;
+          if (!current.engine.isFinished() && now - current.lastActivityAt > this.idleTtlMs) {
+            // Idle solo cleanup: end via the same idempotent path as POST /end and
+            // let the normal finalize path persist it. Not a total-duration cap.
+            current.engine.end();
+            didChange = true;
+          }
+          if (current.engine.sweep(now)) didChange = true;
           if (didChange) changed += 1;
           return didChange;
         },
@@ -177,8 +202,11 @@ export class GameRuntime {
 
   private cleanupTerminal(now: number): void {
     for (const [id, session] of this.sessions) {
+      const persistenceDone =
+        session.persistence === 'SAVED' || session.persistence === 'FAILED';
       if (
-        this.statusOf(session) === 'FINISHED' &&
+        persistenceDone &&
+        session.engine.isFinished() &&
         now - session.lastActivityAt > this.terminalGraceMs
       ) {
         this.sessions.delete(id);
@@ -191,22 +219,27 @@ export class GameRuntime {
     if (session.persistence === 'SAVED') return;
     session.persistence = 'FINALIZING';
 
+    const finishedAt = this.clock.now();
+    // Credentials stay usable for a full window after termination.
+    const credentialExpiresAt = finishedAt + this.credentialTtlMs;
+
     const payload: FinalizePayload = {
       sessionId: session.sessionId,
       actorId: session.actorId,
       nickname: session.nickname,
       playsetId: session.playsetId,
       tokenHash: session.hostTokenHash,
-      credentialExpiresAt: session.credentialExpiresAt,
+      credentialExpiresAt,
       score: session.engine.score,
       eliminated: session.engine.eliminated,
-      finishedAt: this.clock.now(),
+      finishedAt,
     };
 
     for (let attempt = 1; attempt <= this.maxFinalizeAttempts; attempt += 1) {
       try {
         await this.finalizer.finalize(payload);
         session.persistence = 'SAVED';
+        session.credentialExpiresAt = credentialExpiresAt;
         return;
       } catch {
         if (attempt === this.maxFinalizeAttempts) {
