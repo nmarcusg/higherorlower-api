@@ -35,7 +35,8 @@ const testEnv: Env = {
     readMax: 100_000,
   },
   logLevel: 'fatal',
-  appwrite: {},
+  supabase: {},
+  trustProxy: 0,
   tmdbApiKey: undefined,
 };
 

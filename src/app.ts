@@ -71,6 +71,12 @@ export function createApp({ env, prisma, runtime }: AppDeps): Express {
   app.locals.logger = logger;
   app.disable('x-powered-by');
 
+  // Render (and most PaaS) terminate TLS at a proxy. Trust N hops so per-IP rate
+  // limiting and logs see the real client address. Default 0 = no trust (local).
+  if (env.trustProxy > 0) {
+    app.set('trust proxy', env.trustProxy);
+  }
+
   app.use(requestContext(logger));
   app.use(helmet());
   app.use(

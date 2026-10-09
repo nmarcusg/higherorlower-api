@@ -9,6 +9,10 @@ import { z } from 'zod';
  * reported.
  */
 
+/** Treat empty-string environment values (e.g. `SUPABASE_URL=`) as unset. */
+const emptyToUndefined = (value: unknown): unknown =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -21,10 +25,15 @@ const EnvSchema = z.object({
   RATE_LIMIT_ANSWER_MAX: z.coerce.number().int().min(1).default(600),
   RATE_LIMIT_READ_MAX: z.coerce.number().int().min(1).default(1200),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
-  // Placeholders only. Unused in this HTTP-only pass.
-  APPWRITE_ENDPOINT: z.string().optional(),
-  APPWRITE_PROJECT_ID: z.string().optional(),
-  APPWRITE_API_KEY: z.string().optional(),
+  // Supabase Auth (creator identity). Optional until creator routes are mounted;
+  // the creator middleware fails closed (503) when these are unset. Only the
+  // public anon/publishable key is used for token verification — never the
+  // service role key.
+  SUPABASE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+  SUPABASE_ANON_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  // Trusted proxy hops in front of the app (Render = 1). 0 disables trust proxy,
+  // which is correct for local development.
+  TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
   // Live provider import only; fixtures never need this.
   TMDB_API_KEY: z.string().optional(),
 });
@@ -43,11 +52,11 @@ export type Env = {
     readMax: number;
   };
   logLevel: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal';
-  appwrite: {
-    endpoint?: string;
-    projectId?: string;
-    apiKey?: string;
+  supabase: {
+    url?: string;
+    anonKey?: string;
   };
+  trustProxy: number;
   tmdbApiKey?: string;
 };
 
@@ -83,11 +92,11 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
       readMax: e.RATE_LIMIT_READ_MAX,
     },
     logLevel: e.LOG_LEVEL,
-    appwrite: {
-      endpoint: e.APPWRITE_ENDPOINT || undefined,
-      projectId: e.APPWRITE_PROJECT_ID || undefined,
-      apiKey: e.APPWRITE_API_KEY || undefined,
+    supabase: {
+      url: e.SUPABASE_URL || undefined,
+      anonKey: e.SUPABASE_ANON_KEY || undefined,
     },
+    trustProxy: e.TRUST_PROXY,
     tmdbApiKey: e.TMDB_API_KEY || undefined,
   };
 }

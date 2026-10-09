@@ -8,7 +8,14 @@ generator client {
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  // Runtime connection. On Supabase use the transaction pooler (Supavisor,
+  // port 6543) with `?pgbouncer=true&connection_limit=1`; locally this is the
+  // docker-compose PostgreSQL (port 5433).
+  url       = env("DATABASE_URL")
+  // Migration/introspection connection. On Supabase use the session pooler or
+  // the direct connection (port 5432); locally set it equal to DATABASE_URL.
+  // Prisma Migrate uses this URL when present.
+  directUrl = env("DIRECT_URL")
 }
 
 enum PlaysetVisibility {
