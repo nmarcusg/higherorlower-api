@@ -1,0 +1,130 @@
+// Higher or Lower backend schema.
+// Exactly four tables: playsets, playset_items, game_sessions, game_results.
+// No profiles, answers, rounds, rankings or guest-account tables in this pass.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum PlaysetVisibility {
+  PUBLIC
+  UNLISTED
+  PRIVATE
+}
+
+enum PlaysetStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum GameMode {
+  CLASSIC
+  TIME_ATTACK
+}
+
+enum GameKind {
+  SOLO
+  ROOM
+}
+
+enum GameSessionStatus {
+  RUNNING
+  FINALIZING
+  FINISHED
+  CANCELLED
+}
+
+enum GameResultStatus {
+  ACTIVE
+  FINALIZED
+  ABANDONED
+}
+
+model Playset {
+  id          String            @id
+  creatorId   String?
+  title       String
+  description String
+  metricName  String
+  metricUnit  String
+  visibility  PlaysetVisibility @default(PUBLIC)
+  status      PlaysetStatus     @default(DRAFT)
+  revision    Int               @default(1)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  items    PlaysetItem[]
+  sessions GameSession[]
+
+  @@index([visibility, status])
+  @@map("playsets")
+}
+
+model PlaysetItem {
+  id           String  @id @default(uuid())
+  playsetId    String
+  name         String
+  value        Decimal @db.Decimal(30, 6)
+  displayValue String
+  imageUrl     String?
+  sourceLabel  String
+  sourceYear   Int?
+  sortOrder    Int     @default(0)
+
+  playset Playset @relation(fields: [playsetId], references: [id], onDelete: Cascade)
+
+  @@index([playsetId])
+  @@map("playset_items")
+}
+
+model GameSession {
+  id                 String            @id @default(uuid())
+  playsetId          String
+  mode               GameMode
+  kind               GameKind          @default(SOLO)
+  status             GameSessionStatus @default(RUNNING)
+  rulesVersion       String
+  snapshot           Json
+  hostActorId        String
+  hostTokenHash      String
+  credentialExpiresAt DateTime
+  roomCode           String?           @unique
+  settings           Json
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  finishedAt         DateTime?
+
+  playset Playset       @relation(fields: [playsetId], references: [id], onDelete: Restrict)
+  results GameResult[]
+
+  @@index([playsetId])
+  @@index([status])
+  @@map("game_sessions")
+}
+
+model GameResult {
+  id                 String           @id @default(uuid())
+  sessionId          String
+  actorId            String
+  userId             String?
+  nickname           String
+  tokenHash          String
+  credentialExpiresAt DateTime
+  status             GameResultStatus
+  score              Int              @default(0)
+  eliminated         Boolean          @default(false)
+  finishedAt         DateTime?
+  createdAt          DateTime         @default(now())
+
+  session GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, actorId])
+  @@index([sessionId])
+  @@map("game_results")
+}
