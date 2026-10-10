@@ -177,6 +177,9 @@ signs the creator in with Supabase Auth and sends the resulting **access token**
   valid until expiry**. This middleware makes no immediate-revocation guarantee;
   if instant revocation is later required it is a separate gap (shorter
   access-token TTL, a revocation denylist, or an explicit session check).
+  *Local observation:* the opt-in integration test saw the same token rejected
+  immediately after `signOut()` (see [`docs/SUPABASE_TESTING.md`](docs/SUPABASE_TESTING.md));
+  hosted behaviour may differ, so the guarantee stays conservative.
 - Uses only the **public** anon/publishable key — no service role key.
 - Derives `creatorId` solely from the verified `user.id`; it never trusts a decoded
   token or a client-supplied `creatorId`.
@@ -262,6 +265,9 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 - `npm run test` runs pure engine/runtime tests with no database, and skips the
   API/DB integration suite automatically when `DATABASE_URL` is not set.
 - The API/DB suite needs a running PostgreSQL (see the commands above).
+- `npm run test:supabase` runs the **real local Supabase** integration suite
+  (Docker + the pinned CLI required). It is opt-in and separate from `npm test`.
+  See [`docs/SUPABASE_TESTING.md`](docs/SUPABASE_TESTING.md).
 
 ### Known limitations / missing configuration
 

@@ -6,3 +6,8 @@ coverage/
 !.env.example
 *.tsbuildinfo
 *.log
+
+# Supabase CLI local state (never committed)
+supabase/.temp/
+supabase/.branches/
+.branches/
