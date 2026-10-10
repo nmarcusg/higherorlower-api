@@ -8,6 +8,14 @@ repository root after a clean `npm ci` (Prisma Client 6.19.3 generated via the
 > Adding `@supabase/supabase-js` (9 packages) introduced **no new advisories**;
 > the counts below are unchanged. These advisories are **release blockers**: they
 > must be resolved or explicitly accepted before a production release.
+>
+> **Re-verified 10 October 2026** (deployed-render pass): a non-forced
+> `npm audit fix` applied **no dependency changes** (`package-lock.json`
+> unchanged). Counts remain **9 total (3 moderate / 4 high / 2 critical)**;
+> **production-only: 3 high** (`deepmerge-ts` ← `@prisma/config` ← `prisma`).
+> There is no non-major fix available, so this is an **accepted release blocker**
+> for the current staging service rather than something resolvable with a focused
+> update; it would require a Prisma major.
 
 ## Summary
 

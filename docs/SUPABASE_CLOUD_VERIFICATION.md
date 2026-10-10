@@ -5,6 +5,22 @@ This never touches your local `.env`, never weakens the local Supabase test guar
 (`scripts/supabase-test.mjs` still refuses non-loopback targets), and never
 pushes or deploys.
 
+## Selecting the env file (`ENV_FILE`)
+
+Entry points (`src/server.ts`, `prisma/seed.ts`, `src/playsets/imports.ts`) load
+`process.env.ENV_FILE || '.env'` **before** importing `@prisma/client`, so a
+different file can be used without editing `.env`:
+
+```bash
+ENV_FILE=.env.cloud npm run seed:fixtures     # seed the hosted DB (synthetic, idempotent)
+ENV_FILE=.env.cloud npm run dev               # run the API against the hosted DB locally
+```
+
+The env file is loaded before Prisma's own `.env` load, and because
+`process.loadEnvFile()` does not override already-set variables, the chosen file
+wins. The local Supabase test guard (`scripts/supabase-test.mjs`) still refuses
+non-loopback targets, so this cannot weaken it.
+
 ## Prerequisites
 
 `.env.cloud` (git-ignored) with:

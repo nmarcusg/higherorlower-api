@@ -1,4 +1,4 @@
-import { loadDotEnv } from './load-env';
+import './bootstrap-env';
 import { loadEnv } from './env';
 import { disconnectPrisma, getPrisma } from './prisma';
 import { createApp } from './app';
@@ -6,8 +6,6 @@ import { GameRuntime } from './games/runtime';
 import { cancelOrphanedSessions, createPrismaFinalizer } from './games/service';
 
 async function main(): Promise<void> {
-  // Load `.env` before any configuration is validated or read.
-  loadDotEnv();
   const env = loadEnv();
   const prisma = getPrisma();
   const runtime = new GameRuntime({

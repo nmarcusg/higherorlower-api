@@ -28,6 +28,7 @@
     "cloud:migrate": "node scripts/cloud-verify.mjs --migrate",
     "test:cloud": "node scripts/cloud-verify.mjs",
     "cloud:auth": "node scripts/cloud-verify.mjs --auth-only",
+    "verify:deployed": "node scripts/verify-deployed.mjs",
     "postinstall": "prisma generate"
   },
   "dependencies": {

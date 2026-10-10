@@ -271,6 +271,11 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 - Hosted project checks load `.env.cloud`: `npm run cloud:check` (read-only),
   `npm run test:cloud`, `npm run cloud:auth` (Auth-only). See
   [`docs/SUPABASE_CLOUD_VERIFICATION.md`](docs/SUPABASE_CLOUD_VERIFICATION.md).
+- `npm run verify:deployed -- --base <url>` exercises the **deployed** API
+  end-to-end (Classic/Time Attack flows, hidden answers, retries, CORS, limits).
+  See [`docs/DEPLOYED_VERIFICATION.md`](docs/DEPLOYED_VERIFICATION.md). Entry
+  points honour `ENV_FILE` (e.g. `ENV_FILE=.env.cloud npm run seed:fixtures`) so
+  the hosted project can be targeted without changing `.env`.
 
 ### Known limitations / missing configuration
 

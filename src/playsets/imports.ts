@@ -1,5 +1,5 @@
+import '../bootstrap-env';
 import { PrismaClient } from '@prisma/client';
-import { loadDotEnv } from '../load-env';
 import { loadEnv } from '../env';
 
 /**
@@ -347,7 +347,6 @@ export async function runProviderImport(
 
 async function main(): Promise<void> {
   const force = process.argv.includes('--force');
-  loadDotEnv();
   const env = loadEnv();
   if (!env.tmdbApiKey) {
     throw new Error('TMDB_API_KEY is required for a live provider import.');

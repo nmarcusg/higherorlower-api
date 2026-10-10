@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
  * provider import). Pure engine/runtime modules must never import it so their
  * tests stay independent of the environment and Prisma.
  */
-export function loadDotEnv(path = '.env'): void {
+export function loadDotEnv(path = process.env.ENV_FILE || '.env'): void {
   if (!existsSync(path)) return;
   process.loadEnvFile(path);
 }
