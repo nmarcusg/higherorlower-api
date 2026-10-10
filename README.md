@@ -268,6 +268,9 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 - `npm run test:supabase` runs the **real local Supabase** integration suite
   (Docker + the pinned CLI required). It is opt-in and separate from `npm test`.
   See [`docs/SUPABASE_TESTING.md`](docs/SUPABASE_TESTING.md).
+- Hosted project checks load `.env.cloud`: `npm run cloud:check` (read-only),
+  `npm run test:cloud`, `npm run cloud:auth` (Auth-only). See
+  [`docs/SUPABASE_CLOUD_VERIFICATION.md`](docs/SUPABASE_CLOUD_VERIFICATION.md).
 
 ### Known limitations / missing configuration
 

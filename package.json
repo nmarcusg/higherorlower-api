@@ -24,6 +24,10 @@
     "supabase:reset": "node scripts/supabase-test.mjs --reset",
     "test:supabase": "node scripts/supabase-test.mjs",
     "test:supabase:only": "vitest run tests/supabase-integration.test.ts",
+    "cloud:check": "node scripts/cloud-verify.mjs --check",
+    "cloud:migrate": "node scripts/cloud-verify.mjs --migrate",
+    "test:cloud": "node scripts/cloud-verify.mjs",
+    "cloud:auth": "node scripts/cloud-verify.mjs --auth-only",
     "postinstall": "prisma generate"
   },
   "dependencies": {

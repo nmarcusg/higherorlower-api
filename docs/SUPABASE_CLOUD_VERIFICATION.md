@@ -1,0 +1,109 @@
+# Hosted Supabase verification
+
+Backend-only checks for the **hosted** Supabase project, driven from `.env.cloud`.
+This never touches your local `.env`, never weakens the local Supabase test guard
+(`scripts/supabase-test.mjs` still refuses non-loopback targets), and never
+pushes or deploys.
+
+## Prerequisites
+
+`.env.cloud` (git-ignored) with:
+
+```
+SUPABASE_URL=https://<ref>.supabase.co
+SUPABASE_ANON_KEY=sb_publishable_…         # publishable key only
+DATABASE_URL=postgresql://…                # direct, or session pooler for IPv4 hosts
+DIRECT_URL=postgresql://…                  # direct/session (used by migrations)
+# Optional, for the valid-identity check:
+# CLOUD_TEST_EMAIL=…
+# CLOUD_TEST_PASSWORD=…
+```
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm run cloud:check` | **Read-only.** Loads `.env.cloud`, confirms all three targets are the same project ref, probes the Auth endpoint, and inspects tables / `_prisma_migrations` / RLS / grants. No migrations, no writes. |
+| `npm run test:cloud` | Full run: read-only inspection → `prisma migrate deploy` (if the project is fresh/consistent) → hosted auth + persistence tests. |
+| `npm run cloud:migrate` | Same, but also allows `migrate deploy` when a schema-history conflict was detected (after you have reviewed the report). |
+| `npm run cloud:auth` | **Auth-only.** Skips the database and runs just the hosted Auth/separation checks — use when the direct connection is IPv6-only and unreachable from this host. |
+
+Only `prisma migrate deploy` is ever used — never `migrate dev`, `db push` or any
+reset. If application tables exist **without** Prisma migration history, the run
+stops and reports the conflict before changing anything.
+
+## What is verified
+
+1. **Same project**: `SUPABASE_URL`, `DATABASE_URL` and `DIRECT_URL` all resolve
+   to the same project ref (direct `db.<ref>.supabase.co`, or pooler
+   `postgres.<ref>@…pooler.supabase.com`).
+2. **Auth reachable**: `GET /auth/v1/settings` responds with the publishable key.
+3. **Schema**: the four application tables exist and `_prisma_migrations` contains
+   the committed migrations.
+4. **RLS / grants**: reports `relrowsecurity` for the four tables and the
+   `role_table_grants` rows. **Supabase does not auto-enable RLS on tables created
+   by Prisma migrations** — the report states exactly which tables have it. With
+   the Data API disabled this is expected; if the Data API is enabled later, RLS
+   policies must be added explicitly.
+5. **Writer/cleanup**: creates a uniquely-identified `playsets` row (`cloud-verify-…`)
+   with two items, verifies cascade delete, and removes it. Synthetic fixtures are
+   never seeded.
+6. **Auth through the test harness** (test-only route, never in the production app):
+   missing/malformed/invalid tokens → `401`; a 64-hex guest token cannot
+   authenticate as a creator; a Supabase-shaped token cannot authenticate a guest
+   session route. With a designated account configured, a real login token yields
+   `creatorId === user.id` and cannot be overridden by body/query fields.
+
+The valid-identity test is **skipped** when no designated account is configured;
+the run prints that the check was skipped rather than faking it.
+
+## Providing a test account securely
+
+Create (or designate) a dedicated user in the hosted project, then add to
+`.env.cloud`:
+
+```
+CLOUD_TEST_EMAIL=cloud-verify@your-domain.example
+CLOUD_TEST_PASSWORD=<a throwaway password>
+```
+
+Notes:
+- A **service-role key is not required** and must not be added for identity
+  verification. Identity uses the publishable key via `auth.signInWithPassword`.
+- Prefer a throwaway account that only exists for verification. The tests never
+  delete it.
+- If email confirmation is enabled, confirm the address first so sign-in returns a
+  session.
+
+## Safety
+
+- No secrets are printed: output contains only the project ref, host kinds, table
+  names, booleans and counts.
+- Writes are limited to the uniquely-identified temporary record created and
+  deleted by the run.
+- Supabase-managed `auth`/`storage` schemas are never modified.
+
+## Connectivity: direct connection vs Session pooler (IPv6)
+
+Supabase's **direct** connection (`db.<ref>.supabase.co`) resolves to an **IPv6-only**
+address unless the project has the IPv4 add-on. Some hosts (including this
+workspace, verified: AAAA-only DNS, IPv6 egress failed while IPv4 succeeded) have
+no IPv6 route, so `db.<ref>.supabase.co:5432` is unreachable from them even though
+the project is healthy.
+
+In that case set **both** `DATABASE_URL` and `DIRECT_URL` in `.env.cloud` to the
+**Session pooler** string (IPv4, port 5432; the ref is in the username
+`postgres.<ref>`), then re-run `npm run test:cloud`. Alternatively run
+`npm run test:cloud` from an IPv6-capable host (for example the Render service
+itself). `npm run cloud:auth` verifies Auth without any database connection.
+
+## Troubleshooting
+
+- **`Could not inspect the hosted database`** — the direct connection
+  `db.<ref>.supabase.co` is IPv6-only unless the project has the IPv4 add-on. On an
+  IPv4-only host, set `DATABASE_URL`/`DIRECT_URL` to the **Session pooler**
+  (`…pooler.supabase.com:5432`).
+- **`different project ref`** — the DB strings belong to another project; re-copy
+  them from the same project's Connect panel.
+- **RLS all `false`** — expected for Prisma-created tables; it only matters if you
+  expose the tables through the Data API.
