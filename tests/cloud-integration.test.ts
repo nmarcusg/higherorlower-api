@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
@@ -25,6 +25,9 @@ const ENABLED = process.env.CLOUD_TEST === '1';
 /** When set, skip everything that needs the database (direct conn may be IPv6-only). */
 const AUTH_ONLY = process.env.CLOUD_AUTH_ONLY === '1';
 
+// A distant pooler plus cold connections can exceed Vitest's 5s default.
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 60_000 });
+
 const SUPABASE_URL = process.env.CLOUD_SUPABASE_URL ?? '';
 const ANON_KEY = process.env.CLOUD_SUPABASE_ANON_KEY ?? '';
 const TEST_EMAIL = process.env.CLOUD_TEST_EMAIL;
@@ -32,6 +35,20 @@ const TEST_PASSWORD = process.env.CLOUD_TEST_PASSWORD;
 
 const APP_TABLES = ['playsets', 'playset_items', 'game_sessions', 'game_results'];
 const MARKER = `cloud-verify-${randomUUID()}`;
+
+/** The hosted pooler can be intermittently unreachable; retry transient connection failures. */
+async function withDbRetry<T>(fn: () => Promise<T>, attempts = 4): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt < attempts) await new Promise((r) => setTimeout(r, 2500 * attempt));
+    }
+  }
+  throw lastErr;
+}
 
 describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
   let prisma: PrismaClient;
@@ -75,7 +92,11 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
   }
 
   beforeAll(async () => {
-    if (!AUTH_ONLY) prisma = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+    if (!AUTH_ONLY) {
+      prisma = new PrismaClient({ datasourceUrl: process.env.DATABASE_URL });
+      // Warm the connection (cold pooler connections can fail once).
+      await withDbRetry(() => prisma!.$queryRawUnsafe('SELECT 1'));
+    }
     supa = createClient(SUPABASE_URL, ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
     await new Promise<void>((resolve) => {
       server = createServer(buildCreatorApp());
@@ -101,14 +122,22 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
   }, 30_000);
 
   it.skipIf(AUTH_ONLY)('has the four application tables and the committed migration history', async () => {
-    const tables = (await prisma.$queryRawUnsafe<Array<{ tablename: string }>>(
-      `SELECT tablename FROM pg_tables WHERE schemaname='public'`,
-    )).map((t) => t.tablename);
+    const tables = (
+      await withDbRetry(() =>
+        prisma.$queryRawUnsafe<Array<{ tablename: string }>>(
+          `SELECT tablename FROM pg_tables WHERE schemaname='public'`,
+        ),
+      )
+    ).map((t) => t.tablename);
     for (const t of APP_TABLES) expect(tables).toContain(t);
 
-    const applied = (await prisma.$queryRawUnsafe<Array<{ migration_name: string }>>(
-      `SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL`,
-    )).map((m) => m.migration_name);
+    const applied = (
+      await withDbRetry(() =>
+        prisma.$queryRawUnsafe<Array<{ migration_name: string }>>(
+          `SELECT migration_name FROM public._prisma_migrations WHERE finished_at IS NOT NULL`,
+        ),
+      )
+    ).map((m) => m.migration_name);
 
     const localMigrations = readdirSync(path.join(process.cwd(), 'prisma', 'migrations'), {
       withFileTypes: true,

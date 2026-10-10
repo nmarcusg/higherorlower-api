@@ -41,10 +41,12 @@ stops and reports the conflict before changing anything.
 3. **Schema**: the four application tables exist and `_prisma_migrations` contains
    the committed migrations.
 4. **RLS / grants**: reports `relrowsecurity` for the four tables and the
-   `role_table_grants` rows. **Supabase does not auto-enable RLS on tables created
-   by Prisma migrations** — the report states exactly which tables have it. With
-   the Data API disabled this is expected; if the Data API is enabled later, RLS
-   policies must be added explicitly.
+   `role_table_grants` rows. **Do not assume either way — check.** On this project
+   the read-only check found **RLS enabled on all four tables**
+   (`relrowsecurity=true`, not forced), because the project enables RLS on new
+   tables. Prisma connects as the table owner and is unaffected; with the Data API
+   disabled this is fine. If the Data API is enabled later, verify/add RLS
+   **policies** explicitly (enabled RLS with no policies denies the Data API).
 5. **Writer/cleanup**: creates a uniquely-identified `playsets` row (`cloud-verify-…`)
    with two items, verifies cascade delete, and removes it. Synthetic fixtures are
    never seeded.

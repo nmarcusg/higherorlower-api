@@ -25,7 +25,7 @@
  *     --migrate    Allow `migrate deploy` even if a schema-history conflict was found.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -131,6 +131,24 @@ const timed = (promise, ms, label) =>
     new Promise((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), ms)),
   ]);
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Hosted poolers can be intermittently unreachable from some networks; retry. */
+async function withRetry(label, fn, attempts = 4) {
+  let lastErr;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const first = String(err?.message ?? err).split('\n')[0];
+      log(`${label}: attempt ${attempt}/${attempts} failed (${first})`);
+      if (attempt < attempts) await sleep(3000 * attempt);
+    }
+  }
+  throw lastErr;
+}
+
 async function inspect() {
   const { PrismaClient } = await import('@prisma/client');
   const prisma = new PrismaClient({ datasourceUrl: process.env.DIRECT_URL });
@@ -174,7 +192,7 @@ if (AUTH_ONLY) {
 } else {
   let info;
   try {
-    info = await inspect();
+    info = await withRetry('database inspection', inspect);
   } catch (err) {
     log(`database inspection failed: ${err.message}`);
     fail(
@@ -214,13 +232,34 @@ if (AUTH_ONLY) {
     );
   }
 
-  log('applying committed Prisma migrations (prisma migrate deploy)...');
-  const deploy = run('npx', ['prisma', 'migrate', 'deploy'], {
-    env: { DATABASE_URL: process.env.DIRECT_URL, DIRECT_URL: process.env.DIRECT_URL },
-  });
-  if (deploy.status !== 0) fail('prisma migrate deploy failed.');
+  const localMigrations = readdirSync(path.join(REPO_ROOT, 'prisma', 'migrations'), {
+    withFileTypes: true,
+  })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  const appliedNames = new Set(info.applied.filter((m) => m.ok).map((m) => m.migration_name));
+  const pending = localMigrations.filter((name) => !appliedNames.has(name));
 
-  const after = await inspect();
+  if (pending.length === 0) {
+    log('migration history already contains every committed migration; skipping deploy.');
+  } else {
+    log(`applying ${pending.length} pending migration(s) (prisma migrate deploy)...`);
+    let deployed = false;
+    for (let attempt = 1; attempt <= 3 && !deployed; attempt += 1) {
+      const deploy = run('npx', ['prisma', 'migrate', 'deploy'], {
+        env: { DATABASE_URL: process.env.DIRECT_URL, DIRECT_URL: process.env.DIRECT_URL },
+      });
+      if (deploy.status === 0) {
+        deployed = true;
+      } else {
+        log(`prisma migrate deploy: attempt ${attempt}/3 failed; retrying...`);
+        await sleep(3000 * attempt);
+      }
+    }
+    if (!deployed) fail('prisma migrate deploy failed after retries.');
+  }
+
+  const after = await withRetry('post-migration inspection', inspect);
   log(`post-migration public tables: ${after.tables.length === 0 ? '(none)' : after.tables.join(', ')}`);
   for (const m of after.applied) log(`  applied: ${m.migration_name} (ok=${m.ok})`);
 }
