@@ -6,7 +6,9 @@ PostgreSQL. This is a standalone repository: it does **not** contain or import t
 Next.js frontend.
 
 - Framework: Express 4, TypeScript, Zod validation, Helmet, CORS allowlist, rate limiting, pino logging.
-- Data: PostgreSQL 16 via Prisma (four tables).
+- Data: Supabase PostgreSQL via Prisma (four tables). Local development uses Docker PostgreSQL 16.
+- Accounts: Supabase Auth (creator identity). Images: Supabase Storage in a later pass.
+- Hosting: Express on Render (one persistent instance; `PORT` from the environment).
 - Runtime: single-process, in-memory session runtime with a per-session command queue. No Redis.
 - Socket.IO: intentionally **not** included in this HTTP-only pass.
 
@@ -74,8 +76,9 @@ playset without `--force`**. Provider calls never run inside answer processing.
 
 | Variable | Required | Default | Notes |
 | --- | --- | --- | --- |
-| `DATABASE_URL` | yes | — | PostgreSQL connection string (host port `5433` locally). |
-| `PORT` | no | `3000` | HTTP port. |
+| `DATABASE_URL` | yes | — | Runtime PostgreSQL connection (Supabase transaction pooler, or local `5433`). |
+| `DIRECT_URL` | yes | — | Migration connection (Supabase session pooler/direct, or equal to `DATABASE_URL` locally). |
+| `PORT` | no | `3000` | HTTP port (Render injects `PORT`). |
 | `NODE_ENV` | no | `development` | `development` \| `test` \| `production`. |
 | `FRONTEND_ORIGINS` | no | empty | Comma-separated CORS allowlist. Empty allows non-browser clients. |
 | `GAME_TOKEN_TTL_DAYS` | no | `7` | Guest solo game token lifetime. |
@@ -84,7 +87,9 @@ playset without `--force`**. Provider calls never run inside answer processing.
 | `RATE_LIMIT_SESSION_MAX` | no | `20` | `POST /sessions` per window per IP. |
 | `RATE_LIMIT_ANSWER_MAX` | no | `600` | Answer submissions per window per IP. |
 | `LOG_LEVEL` | no | `info` | pino level. |
-| `APPWRITE_*` | no | — | Documented placeholders; **unused in this pass**. |
+| `TRUST_PROXY` | no | `0` | Trusted proxy hops (set `1` on Render for correct client IPs). |
+| `SUPABASE_URL` | creator routes | — | Supabase project URL (public). |
+| `SUPABASE_ANON_KEY` | creator routes | — | Supabase public anon/publishable key. Never the service role key. |
 | `TMDB_API_KEY` | live import only | — | Required by `npm run import:providers`. |
 
 Environment is validated with Zod at startup; errors are redacted and never echo
@@ -109,7 +114,7 @@ secret values. Credentials are never written to git or logs.
 
 One committed migration (`prisma/migrations`) creates exactly four tables:
 
-- `playsets` — id, creatorId (null for system sets), title, description, metricName, metricUnit, visibility (`PUBLIC|UNLISTED|PRIVATE`), status (`DRAFT|PUBLISHED|ARCHIVED`), revision, timestamps.
+- `playsets` — id, `creatorId` (nullable scalar, null for system sets; **no foreign key** — owner values are Supabase user ids stored as text), title, description, metricName, metricUnit, visibility (`PUBLIC|UNLISTED|PRIVATE`), status (`DRAFT|PUBLISHED|ARCHIVED`), revision, timestamps.
 - `playset_items` — id, playsetId FK, name, numeric `value`, `displayValue`, optional `imageUrl`, `sourceLabel`, optional `sourceYear`, `sortOrder`; index on `playsetId`.
 - `game_sessions` — id, playsetId FK, mode, kind (`SOLO|ROOM`), status, rulesVersion, immutable `snapshot` JSON, hostActorId, hostTokenHash, credentialExpiresAt, optional unique roomCode, `settings` JSON, timestamps, finishedAt; indexes on `playsetId` and `status`.
 - `game_results` — id, sessionId FK, actorId, optional userId, nickname, tokenHash, credentialExpiresAt, status, score, eliminated, finishedAt; **unique `(sessionId, actorId)`**; index on `sessionId`.
@@ -133,6 +138,68 @@ No profiles, answers, rounds, rankings or guest-account tables.
 Errors are always safe: `{ code, message, requestId }` with `400/401/403/404/409/413/429/500`.
 Request bodies are validated with `.strict()` Zod schemas that reject unknown
 authority fields (for example `score`).
+
+## Providers
+
+- **Database:** Supabase PostgreSQL through the existing Prisma layer. Prisma 6
+  supports two connection strings: `url` (runtime) and `directUrl` (migrations).
+- **Persistent hosting (Render):** use a **direct connection**
+  (`db.<ref>.supabase.co:5432`) when the platform has IPv6 egress; otherwise use
+  Supabase's **session pooler** (`...pooler.supabase.com:5432`), which is
+  IPv4-reachable. Both work for runtime and migrations — the recommended default
+  for a long-lived Express server.
+- **Transaction pooling** (`:6543` with `?pgbouncer=true`) suits
+  **serverless/short-lived, high-concurrency** clients and is **not mandatory**
+  here; it cannot serve the prepared statements Prisma migrations need, so
+  `DIRECT_URL` must remain the session/direct connection. Set `connection_limit=1`
+  only when the client is serverless.
+- Supabase requires TLS: append `sslmode=require`.
+- **Local development** is unchanged: Docker PostgreSQL (`5433`) with `DIRECT_URL`
+  equal to `DATABASE_URL`. Existing migrations are unaffected.
+- **Creator accounts:** Supabase Auth (verification described below).
+- **Images:** Supabase Storage is the target for playset images in a later pass; not
+  implemented here.
+- Appwrite and Neon are no longer target providers. No Appwrite code or dependency
+  exists in this repository (only documentation previously referenced it).
+
+## Creator authentication (Supabase Auth)
+
+Creator identity verification lives in `src/middleware/creator-auth.ts`. The frontend
+signs the creator in with Supabase Auth and sends the resulting **access token** as
+`Authorization: Bearer <jwt>`. The middleware:
+
+- Verifies it server-side with `supabase.auth.getUser(jwt)`, which asks the
+  Supabase Auth server to validate the access token and return the authoritative
+  user. Identity is never derived from a locally decoded token.
+- **Token lifetime / revocation:** access tokens are stateless JWTs accepted until
+  they expire. Signing out or revoking a session prevents new tokens and
+  invalidates the refresh token, but an **already-issued access token can remain
+  valid until expiry**. This middleware makes no immediate-revocation guarantee;
+  if instant revocation is later required it is a separate gap (shorter
+  access-token TTL, a revocation denylist, or an explicit session check).
+  *Local observation:* the opt-in integration test saw the same token rejected
+  immediately after `signOut()` (see [`docs/SUPABASE_TESTING.md`](docs/SUPABASE_TESTING.md));
+  hosted behaviour may differ, so the guarantee stays conservative.
+- Uses only the **public** anon/publishable key — no service role key.
+- Derives `creatorId` solely from the verified `user.id`; it never trusts a decoded
+  token or a client-supplied `creatorId`.
+- Fails closed: `401` for missing/invalid/expired credentials, `429` when Supabase
+  rate-limits us, `503` (`IDENTITY_PROVIDER_UNAVAILABLE`) for auth-service outages,
+  and `503` (`CREATOR_AUTH_UNAVAILABLE`) when unconfigured.
+- Never logs the token.
+
+Creator credentials stay separate from guest game tokens even though both use the
+`Authorization` header: a game token is 64-character opaque hex, a Supabase token is
+a compact JWS, and each middleware accepts only its own shape. Guest solo (and future
+lobby create/join) remain **account-free**.
+
+Creator routes are **not implemented yet**. When added, mount the middleware on
+owner-scoped routes only:
+
+```ts
+const requireCreator = createRequireCreator(env);
+app.use('/api/v1/me/playsets', requireCreator, myPlaysetsRouter);
+```
 
 ## Security model
 
@@ -159,6 +226,34 @@ recomputed at processing time; no per-tick counter decrements. Answers at or aft
 `expiresAt` are rejected; a valid answer accepted strictly before expiry counts even
 if expiry happens during reveal. Duplicate answers are idempotent per `requestId`.
 
+## Deployment (Render)
+
+- Express runs as one persistent Render web service; the runtime is single-process
+  and in-memory (no Redis, no scale-out).
+- Binding/port: the server listens on `env.port` via `app.listen(env.port)` in
+  `src/server.ts` (Render injects `PORT`); Node binds all interfaces. Do not
+  hard-code the port or bind to `localhost`.
+- Proxy: Render terminates TLS at its proxy and forwards `X-Forwarded-For`. Set
+  `TRUST_PROXY=1` **only after confirming a single trusted proxy hop** (an
+  edge/CDN in front changes the hop count). Never use `true` — trusting any
+  client-supplied header can defeat per-IP rate limiting. `TRUST_PROXY=0` (the
+  default) is the safe local value.
+- Readiness: point the platform health check at `GET /api/v1/ready` (bounded DB
+  `SELECT 1`; `503` when the database is unavailable). `GET /api/v1/health` is a
+  liveness probe.
+- Migrations (**Render Free has no pre-deploy command**): run `npm run
+  prisma:deploy` (`prisma migrate deploy`, present in `package.json`) as a
+  **controlled external step** from CI or a trusted machine with `DIRECT_URL` set,
+  or add an explicit startup command such as
+  `prisma migrate deploy && node dist/server.js`. Use only `migrate deploy`
+  against the hosted database — never `prisma migrate dev`, `prisma db push`, and
+  never `seed:fixtures`.
+- CORS: set `FRONTEND_ORIGINS` to the deployed frontend origin(s).
+- Secrets: `DATABASE_URL`, `DIRECT_URL` and (once creator routes exist)
+  `SUPABASE_URL`/`SUPABASE_ANON_KEY` are backend-only environment variables. The anon
+  key is public; database URLs and any service keys must never reach the browser or
+  logs.
+
 ## Verification
 
 ```bash
@@ -170,6 +265,12 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 - `npm run test` runs pure engine/runtime tests with no database, and skips the
   API/DB integration suite automatically when `DATABASE_URL` is not set.
 - The API/DB suite needs a running PostgreSQL (see the commands above).
+- `npm run test:supabase` runs the **real local Supabase** integration suite
+  (Docker + the pinned CLI required). It is opt-in and separate from `npm test`.
+  See [`docs/SUPABASE_TESTING.md`](docs/SUPABASE_TESTING.md).
+- Hosted project checks load `.env.cloud`: `npm run cloud:check` (read-only),
+  `npm run test:cloud`, `npm run cloud:auth` (Auth-only). See
+  [`docs/SUPABASE_CLOUD_VERIFICATION.md`](docs/SUPABASE_CLOUD_VERIFICATION.md).
 
 ### Known limitations / missing configuration
 
@@ -178,3 +279,15 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
   offline or in CI without network access.
 - No hosted-environment verification is claimed here; checks were run against the
   local Docker PostgreSQL instance only.
+- `DIRECT_URL` is required by `prisma migrate`/`prisma validate`; for local
+  development set it equal to `DATABASE_URL`.
+- `SUPABASE_URL` and `SUPABASE_ANON_KEY` are required only once creator routes are
+  mounted; until then the creator middleware fails closed.
+- Tracked dependency advisories in [`docs/dependency-advisories.md`](docs/dependency-advisories.md)
+  are release blockers.
+- **Immediate revocation is not provided:** Supabase access tokens are accepted
+  until expiry (see Creator authentication); closing that gap is out of scope.
+- **Render Free has no pre-deploy command**; run migrations as an external
+  controlled step or an explicit startup command (see Deployment).
+- `playsets.creatorId` is a nullable scalar with **no foreign key and no dedicated
+  index**; owner lookups will need an index when creator CRUD lands.

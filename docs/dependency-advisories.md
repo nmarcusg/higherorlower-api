@@ -4,6 +4,11 @@ Recorded for branch `backend-implementation`. Commands were run from the
 repository root after a clean `npm ci` (Prisma Client 6.19.3 generated via the
 `postinstall` hook).
 
+> **Re-verified 9 October 2026** after the Supabase provider-adjustment pass.
+> Adding `@supabase/supabase-js` (9 packages) introduced **no new advisories**;
+> the counts below are unchanged. These advisories are **release blockers**: they
+> must be resolved or explicitly accepted before a production release.
+
 ## Summary
 
 | Scope | Result |

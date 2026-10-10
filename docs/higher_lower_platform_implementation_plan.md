@@ -4,16 +4,21 @@
 
 **Revision 3 | 7 October 2026 | Build plan, not completed implementation**
 
+> **Provider note (post-v3, 9 October 2026).** The backend now targets **Supabase**
+> (PostgreSQL, Auth, Storage) with **Express on Render**. Appwrite and Neon are no
+> longer target providers. Gameplay rules, guest game tokens, the session engine and
+> the HTTP contracts are unchanged by this provider adjustment.
+
 Preserve the working frontend, replace its game authority with a small trusted backend, then add custom playsets and guest multiplayer. Keep existing gameplay as the reference. This revision supersedes the larger revision 2 plan for first-release implementation; deferred features remain on the roadmap.
 
 ### Final stack
 
 | Area | Choice |
 | --- | --- |
-| Frontend | Existing Next.js + React + TypeScript + Tailwind; deploy on Appwrite Sites. |
-| API and live games | One Node.js + TypeScript + Express service with Socket.IO; deploy one paid Render instance. |
-| Data | Native PostgreSQL hosted on Appwrite, accessed through Prisma. Do not use TablesDB. |
-| Accounts and images | Appwrite Auth and Storage. Express verifies creators and enforces database ownership. |
+| Frontend | Existing Next.js + React + TypeScript + Tailwind (frontend hosting is out of scope for the backend pass). |
+| API and live games | One Node.js + TypeScript + Express service with Socket.IO; deploy one persistent Render instance. |
+| Data | Supabase PostgreSQL, accessed through Prisma. |
+| Accounts and images | Supabase Auth (creator identity) and Supabase Storage (images, later pass). Express verifies creators and enforces database ownership. |
 | Validation and checks | Zod for request/event schemas; Vitest for engine tests; API and socket integration tests. |
 
 ### First release
@@ -27,7 +32,7 @@ Preserve the working frontend, replace its game authority with a small trusted b
 
 One service and database, direct Prisma calls in services, explicit state objects, and one shared engine. No Redis, microservices, generic repository framework, plugin-based modes, event sourcing, background-job platform, separate identity database, or scale-out infrastructure. Add these only when a demonstrated requirement appears.
 
-Native Appwrite PostgreSQL is separately provisioned and requires a paid plan. Its product listing currently labels it beta. Confirm provisioned database access before development; local PostgreSQL uses the same schema. No repository files or tags are changed by this planning task.
+Supabase provisions PostgreSQL, Auth and Storage. Confirm the project's connection strings and intended use before applying migrations to a hosted database; local PostgreSQL (Docker) uses the same schema. Runtime and migration connections are separate (`DATABASE_URL` pooled, `DIRECT_URL` direct/session). No repository files or tags are changed by this planning task.
 
 ## 1. Preserve the project and organize the code
 
@@ -46,7 +51,7 @@ backend/src/{app.ts, server.ts, env.ts, prisma.ts}
 backend/src/middleware/{creator-auth.ts, error-handler.ts, rate-limit.ts}
 backend/src/playsets/{routes.ts, service.ts, schemas.ts, imports.ts}
 backend/src/games/{routes.ts, socket.ts, service.ts, engine.ts, runtime.ts, schemas.ts}
-backend/src/integrations/{appwrite.ts, media.ts}
+src/integrations/{supabase.ts, media.ts}
 backend/prisma/{schema.prisma, migrations/}; backend/tests/
 Frontend: lib/backend.ts, lib/game-contracts.ts, hooks/useGameSession.ts
 ```
@@ -91,11 +96,11 @@ Use sessionId, questionId and monotonic stateVersion on responses/events. Replay
 
 ### Two explicit identities
 
-**Creators:** register/login/logout directly with Appwrite Auth. The frontend obtains a short-lived Appwrite JWT for Express requests. Express validates it with a request-scoped Appwrite account client and account.get(); never merely decode and trust the token. Set creatorId from the verified account ID. Renew expired JWTs through Appwrite. Store no passwords in PostgreSQL.
+**Creators:** register/login/logout directly with Supabase Auth. The frontend obtains a short-lived Supabase access token (JWT) for Express requests. Express validates it server-side with `supabase.auth.getUser(jwt)`, which asks the Auth server to validate the token and return the authoritative user; never merely decode and trust the token. Set creatorId from the verified Supabase user id (`user.id`). Only the public anon/publishable key is used. Renew expired tokens through the Supabase client SDK. Store no passwords in PostgreSQL. **Token lifetime:** access tokens are accepted until they expire; signing out or revoking a session stops new tokens and invalidates the refresh token, but does not immediately invalidate an already-issued access token. Immediate revocation is out of scope and is a gap if the contract later requires it.
 
 **Guests:** creating a solo session, hosting or joining automatically issues a random 256-bit opaque game token. This is not account registration. Return it once over HTTPS, keep it in same-tab sessionStorage, send it in the authorization header or Socket.IO handshake auth field, and store only its hash server-side. It is scoped to that session and actor. Room code and nickname confer no host authority.
 
-Appwrite JWTs authorize content ownership; game tokens authorize a particular run/room. A signed-in creator can also use a game token. Do not invent another password or login system. Clear the game token on explicit leave; revoke it server-side on kick/cancellation. Never put tokens in URLs, events to other players, analytics or logs.
+Supabase access tokens authorize content ownership; game tokens authorize a particular run/room. A signed-in creator can also use a game token. Do not invent another password or login system. Clear the game token on explicit leave; revoke it server-side on kick/cancellation. Never put tokens in URLs, events to other players, analytics or logs.
 
 | Action | Required authorization |
 | --- | --- |
@@ -109,7 +114,7 @@ Appwrite JWTs authorize content ownership; game tokens authorize a particular ru
 - Validate all HTTP bodies, query parameters and socket events with Zod. Reject unknown authority fields such as score, creatorId or isHost. Bound JSON/event size, names and item counts.
 - Rate-limit create/join/write/answer operations and socket connections by IP plus actor. Limit brute-force code lookups and use collision-checked cryptographically random six-character room codes.
 - Enforce HTTPS, allowed frontend origins for both HTTP and Socket.IO, safe error messages and restrictive security headers. CORS supplements authentication; it does not replace it.
-- Keep PostgreSQL credentials and Appwrite server keys backend-only; use a limited application DB role. Parameterize queries through Prisma; isolate migration credentials.
+- Keep PostgreSQL credentials and Supabase server keys backend-only; use a limited application DB role. Parameterize queries through Prisma; isolate migration credentials.
 - Render names/descriptions as plain text. Avoid unsafe HTML. Serialize gameplay through explicit public schemas; do not spread private engine objects into responses.
 
 ## 4. Four database tables and the playset workflow
@@ -123,6 +128,8 @@ Appwrite JWTs authorize content ownership; game tokens authorize a particular ru
 
 Use foreign keys and indexes on set ownership/catalog filters, items by set, results by session, and a unique (sessionId, actorId) result constraint. Keep an optional roomCode unique while reserved; clear it when the room terminates. Runtime also reserves codes while creation is pending. Do not add separate profiles, answers, rounds, rankings or guest-account tables for the first release.
 
+**Implemented state (9 October 2026):** `playsets.creatorId` is a nullable `TEXT` scalar with **no foreign key and no dedicated index** — the only playset index is `playsets_visibility_status_idx` on `(visibility, status)`. Add an owner index when owner-filtered queries land in stage 4. Do not add a users table or couple to Supabase-managed `auth`/`storage` schemas merely to enforce ownership; creator ids are Supabase user ids stored as text.
+
 ### Publishing and content consistency
 
 Drafts may be incomplete. Publishing requires a 3-100 character title, one metric, at least five valid items and at least two distinct comparison values; cap a set at 200 items for the first release. Names are 1-100 characters, descriptions at most 500, and values must be finite. Imported existing categories may start with two valid distinct items so migration does not unnecessarily change their availability.
@@ -133,13 +140,13 @@ Create the session snapshot in a database transaction consistent with publicatio
 
 ### Images and source imports
 
-Upload through an owner-authorized item-image endpoint. Allow JPEG/PNG/WebP up to 2 MB; verify actual decoded format, re-encode and strip metadata before Appwrite Storage upload. Reject SVG/HTML. Save the resulting file ID on the owned item and delete replaced files only when no retained session snapshot references them. Cleanup can scan the small snapshot set; no media registry is needed initially. Never accept an arbitrary creator-supplied file ID or fetch arbitrary image URLs server-side.
+Upload through an owner-authorized item-image endpoint. Allow JPEG/PNG/WebP up to 2 MB; verify actual decoded format, re-encode and strip metadata before Supabase Storage upload. Reject SVG/HTML. Save the resulting file ID on the owned item and delete replaced files only when no retained session snapshot references them. Cleanup can scan the small snapshot set; no media registry is needed initially. Never accept an arbitrary creator-supplied file ID or fetch arbitrary image URLs server-side.
 
 Move active provider adapters from lib/api/ into a manual import/refresh command with fixed provider hosts. Seed four system playsets and store provenance. Refresh outside active games; existing snapshots survive provider failures. Keep the actual TMDB, SteamSpy and World Bank metric labels. No scheduler is needed initially.
 
 ## 5. Minimal HTTP API and safe game contracts
 
-Base path: /api/v1. Use one small checked-in OpenAPI document for implemented HTTP contracts and a companion socket-event section. Appwrite handles account registration/login directly, so do not build duplicate auth endpoints.
+Base path: /api/v1. Use one small checked-in OpenAPI document for implemented HTTP contracts and a companion socket-event section. Supabase Auth handles account registration/login directly, so do not build duplicate auth endpoints.
 
 | Endpoint | Purpose / guard |
 | --- | --- |
@@ -231,7 +238,8 @@ Show account prompts in the custom-playset creation/edit flow only. Browsing, so
 | 1. Foundation | Backend starts locally; validated environment, Prisma migrations, four seeded categories, safe schemas and health checks. No frontend game rewrite yet. |
 | 2. Solo replacement | Both engine modes and HTTP session/answer/state/end/results routes. Duplicate guesses, ties and timing boundaries pass engine/integration tests. |
 | 3. Existing frontend | Migrate Classic, then Time Attack through one hook. Same intended gameplay, no hidden answers, working replay and mode-aware best display. |
-| 4. Creator workflow | Appwrite identity verification, owned CRUD/editor/images, publishing and catalog. Created set works in both solo modes; ownership tests pass. |
+| 4. Creator workflow | Supabase Auth identity verification; custom-playset CRUD with ownership checks and optimistic `expectedRevision`; draft/edit; publish/unpublish; catalog. Created set works in both solo modes; ownership tests pass. |
+| 4b. Playset images (later, separate pass) | Supabase Storage item-image upload/replace/remove endpoints and media cleanup. Not part of stage 4. |
 | 5. Guest multiplayer | Create/join/start Classic rooms, held reveals, elimination, standings, kick/end and recovery. Three separate browsers complete one game without signup. |
 | 6. Release | Deployed frontend/backend/DB; HTTPS and origin checks, migrations, backup/restore check, restart cancellation and failure states verified. Small docs and repeatable demo. |
 
@@ -240,7 +248,7 @@ Show account prompts in the custom-playset creation/edit flow only. Browsing, so
 - Engine: strict higher/lower, unequal pairs through recycling, Classic first-wrong end, Time Attack +3/-5/999/zero, countdown during reveal, expiry at the boundary, and fresh-session replay. Use a fake clock.
 - Contracts/concurrency: identical retry credits once; changed choice for the same question fails; concurrent answers/timer transition cannot double-score; old-session events cannot mutate replay.
 - Database/API: foreign-key and result uniqueness, transaction failure/retry during finalization, stale editor revision, snapshot unaffected by edits, public/private/unlisted boundaries, invalid values and optional images.
-- Authorization: missing/expired Appwrite JWT, wrong creator editing or uploading, forged creatorId, non-host start/kick/end, wrong room token, revoked credentials and brute-force join throttling.
+- Authorization: missing/expired Supabase access token, wrong creator editing or uploading, forged creatorId, non-host start/kick/end, wrong room token, revoked credentials and brute-force join throttling.
 - Socket flow: two/three clients, no early correctness leak, duplicate answer, timeout elimination, disconnected host grace, refresh restores same actor, late join blocked and terminal result event.
 - Security payloads: before-answer HTTP/socket/DOM payloads contain no hidden right value, formatted answer, future pool or tokens belonging to other actors.
 
@@ -254,9 +262,9 @@ Run TypeScript checks, targeted tests and production builds in CI on pull reques
 
 ### Deploy the first release
 
-- Provision Appwrite Auth, an image bucket and native PostgreSQL; configure allowed web platforms, least-privilege keys, TLS database URL and backups. Verify native database availability and actual billing first.
+- Provision Supabase Auth, a Storage bucket and Supabase PostgreSQL; configure allowed web platforms, least-privilege keys, TLS database URLs and backups. Confirm project plan and database access first.
 - Deploy Express/Socket.IO as one paid persistent Render service. Set a production frontend origin allowlist and backend secret variables; keep one instance until runtime state is redesigned for scale-out.
-- Deploy Next.js to Appwrite Sites with only public backend/Appwrite identifiers in browser-exposed variables. Use backend origin over HTTPS and secure socket transport.
+- Deploy the frontend with only public backend/Supabase identifiers in browser-exposed variables (frontend hosting itself is out of scope for the backend pass). Use the backend origin over HTTPS and secure socket transport. On Render, set `TRUST_PROXY=1` for correct client IPs.
 - Run committed Prisma migrations as a release step, then idempotent seed/import. Avoid development schema-push commands against production.
 - On startup cancel stale RUNNING/LOBBY/FINALIZING sessions left by the prior process; preserve finalized rows. On graceful shutdown stop new joins, mark active runs cancelled and clean up timers.
 - Check health/readiness, origin rejection, creator login, one uploaded image, both solo modes, a multiplayer game and backup restoration in a test database. Document rollback to the baseline and compatible migration handling.
@@ -273,18 +281,20 @@ The first leaderboard is room standings, not a global ranking platform. No cross
 
 ### Monetization and plan choice
 
-Enable ads/support links after gameplay acceptance and on plans permitting commercial use. Appwrite Education prohibits commercial use; treat revenue-generating ads as commercial and change plan before enabling them. Do not assume education credits include native database compute. Keep ads off controls and active countdowns. This document contains no provider comparison or revenue estimate.
+Enable ads/support links after gameplay acceptance and only on plans that permit commercial use. Treat revenue-generating ads as commercial and confirm the selected plan allows them before enabling. Keep ads off controls and active countdowns. This document contains no provider comparison or revenue estimate.
 
 ### Evidence and references
 
 Repository: https://github.com/tjbriza/HigherLower. Canonical files: components/game/ClassicGame.tsx, components/game/TimeAttackGame.tsx, components/HighScoresModal.tsx, app/game/*/page.tsx, lib/api/index.ts, app/api/test-fetch/route.ts. Existing defects are static findings; reproduce during implementation. Multiplayer defaults and operational limits above are proposed first-release decisions.
 
-Native PostgreSQL: [https://appwrite.io/docs/products/databases/postgresql](https://appwrite.io/docs/products/databases/postgresql)
+Supabase + Prisma: [https://supabase.com/docs/guides/database/prisma](https://supabase.com/docs/guides/database/prisma)
 
-Appwrite JWT verification: [https://appwrite.io/docs/products/auth/jwt](https://appwrite.io/docs/products/auth/jwt)
+Supabase Auth server-side verification: [https://supabase.com/docs/guides/auth/server-side/advanced-guide](https://supabase.com/docs/guides/auth/server-side/advanced-guide)
 
-Frontend hosting: [https://appwrite.io/docs/products/sites](https://appwrite.io/docs/products/sites)
+Supabase JWTs: [https://supabase.com/docs/guides/auth/jwts](https://supabase.com/docs/guides/auth/jwts)
+
+Supabase Storage: [https://supabase.com/docs/guides/storage](https://supabase.com/docs/guides/storage)
 
 Persistent WebSockets: [https://render.com/docs/websocket](https://render.com/docs/websocket)
 
-Plan restrictions: [https://appwrite.io/docs/advanced/billing/fair-use-policy](https://appwrite.io/docs/advanced/billing/fair-use-policy)
+Render deployment: [https://render.com/docs/deploy-node-express-app](https://render.com/docs/deploy-node-express-app)

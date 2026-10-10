@@ -1,0 +1,62 @@
+# Local-only Supabase configuration for the backend integration tests.
+#
+# This stack is intentionally isolated from any other local Supabase project:
+#   - distinct project_id (container names are prefixed with it)
+#   - non-default ports (54341 API, 54342 DB, 54340 shadow) so it cannot clash
+#     with the default Supabase ports (54321/54322) or the dev PostgreSQL (5433)
+#   - heavyweight/irrelevant services disabled (studio, inbucket, storage,
+#     realtime, analytics, edge runtime) — only Auth + PostgreSQL are needed
+#
+# Target: Supabase CLI 2.120.0 (pinned in package.json). Start it with
+# `npm run test:supabase`, which applies the committed Prisma migrations to an
+# isolated database (`higherlower_supabase_test`) and never touches Supabase's
+# managed `auth`/`storage` schemas.
+
+project_id = "higherlower-supabase-test"
+
+[api]
+enabled = true
+port = 54341
+
+[db]
+port = 54342
+shadow_port = 54340
+major_version = 15
+
+# Supavisor is not needed for these tests.
+[db.pooler]
+enabled = false
+
+[studio]
+enabled = false
+
+# Renamed from [inbucket] in Supabase CLI 2.x.
+[local_smtp]
+enabled = false
+
+[storage]
+enabled = false
+
+[realtime]
+enabled = false
+
+[analytics]
+enabled = false
+
+[edge_runtime]
+enabled = false
+
+[auth]
+enabled = true
+site_url = "http://127.0.0.1:3000"
+additional_redirect_urls = []
+# Short-lived access tokens make the expiry test deterministic without waiting
+# long; the test signs in fresh and waits just past this window.
+jwt_expiry = 8
+enable_signup = true
+enable_confirmations = false
+
+[auth.email]
+enable_signup = true
+enable_confirmations = false
+double_confirm_changes = false
