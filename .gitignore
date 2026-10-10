@@ -4,6 +4,10 @@ coverage/
 .env
 .env.*
 !.env.example
+# Cloud credential stash (contains secrets — never commit)
+.env.cloud
+.env.local
+.env.production
 *.tsbuildinfo
 *.log
 
