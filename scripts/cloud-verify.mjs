@@ -276,12 +276,25 @@ if (!AUTH_ONLY) {
 } else {
   testEnv.CLOUD_AUTH_ONLY = '1';
 }
+const adminKey =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_SECRET_KEY ||
+  process.env.CLOUD_SERVICE_ROLE_KEY;
 if (process.env.CLOUD_TEST_EMAIL && process.env.CLOUD_TEST_PASSWORD) {
   testEnv.CLOUD_TEST_EMAIL = process.env.CLOUD_TEST_EMAIL;
   testEnv.CLOUD_TEST_PASSWORD = process.env.CLOUD_TEST_PASSWORD;
-  log('designated test account: provided (valid-identity check will run)');
+  log('valid-identity: designated account provided');
+} else if (adminKey) {
+  testEnv.CLOUD_SERVICE_ROLE_KEY = adminKey;
+  log(
+    'valid-identity: no designated account; will auto-create a disposable confirmed user ' +
+      '(admin key used only to create/delete it, never for identity verification)',
+  );
 } else {
-  log('designated test account: NOT provided (valid-identity check will be skipped)');
+  log(
+    'valid-identity: SKIPPED — add CLOUD_TEST_EMAIL/CLOUD_TEST_PASSWORD (designated account) ' +
+      'or SUPABASE_SERVICE_ROLE_KEY (disposable auto-create) to .env.cloud',
+  );
 }
 
 log(AUTH_ONLY ? 'running hosted AUTH-only tests...' : 'running hosted integration tests...');

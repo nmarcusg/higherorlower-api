@@ -69,13 +69,30 @@ CLOUD_TEST_EMAIL=cloud-verify@your-domain.example
 CLOUD_TEST_PASSWORD=<a throwaway password>
 ```
 
+**Option A — designated account (least privilege, preferred).** Create and
+*confirm* one throwaway user in the dashboard, then set:
+
+- `CLOUD_TEST_EMAIL` / `CLOUD_TEST_PASSWORD`
+
+Identity verification uses only the publishable key via
+`auth.signInWithPassword`. The tests never delete this account.
+
+**Option B — disposable auto-create (opt-in).** Add `SUPABASE_SERVICE_ROLE_KEY`
+(or `SUPABASE_SECRET_KEY`) to `.env.cloud`. The suite then creates an
+already-confirmed disposable user with **generated** credentials
+(`admin.createUser({ email_confirm: true })`), signs in with the publishable key,
+asserts `creatorId === user.id` and override-proofing, and **deletes the user**
+in `finally`/`afterAll`. The privileged key is used **only** for that
+create/delete — never for application identity verification.
+
 Notes:
-- A **service-role key is not required** and must not be added for identity
-  verification. Identity uses the publishable key via `auth.signInWithPassword`.
-- Prefer a throwaway account that only exists for verification. The tests never
-  delete it.
-- If email confirmation is enabled, confirm the address first so sign-in returns a
-  session.
+- This project has `mailer_autoconfirm=false`, so a plain sign-up returns no
+  session. Do **not** change project-wide email-confirmation settings to work
+  around this; satisfy confirmation instead (dashboard-confirm, or Option B).
+- If neither Option A nor Option B is configured, the valid-identity test is
+  **skipped** and the run says so — it is never faked. Required access is exactly
+  one of: a confirmed designated account, or a service-role/secret key.
+- Generated and designated credentials are never printed, logged, or committed.
 
 ## Safety
 

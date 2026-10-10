@@ -32,6 +32,12 @@ const SUPABASE_URL = process.env.CLOUD_SUPABASE_URL ?? '';
 const ANON_KEY = process.env.CLOUD_SUPABASE_ANON_KEY ?? '';
 const TEST_EMAIL = process.env.CLOUD_TEST_EMAIL;
 const TEST_PASSWORD = process.env.CLOUD_TEST_PASSWORD;
+/**
+ * Optional privileged key, used ONLY to create/delete a disposable, already-confirmed
+ * test user. It is never used for application identity verification (that always
+ * goes through the publishable key + supabase.auth.getUser).
+ */
+const SERVICE_ROLE_KEY = process.env.CLOUD_SERVICE_ROLE_KEY;
 
 const APP_TABLES = ['playsets', 'playset_items', 'game_sessions', 'game_results'];
 const MARKER = `cloud-verify-${randomUUID()}`;
@@ -56,6 +62,7 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
   let server: Server;
   let baseUrl: string;
   let createdPlaysetId: string | null = null;
+  let autoCreatedUserId: string | null = null;
 
   const env: Env = {
     nodeEnv: 'test',
@@ -113,6 +120,17 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
       if (createdPlaysetId) {
         await prisma.playsetItem.deleteMany({ where: { playsetId: createdPlaysetId } });
         await prisma.playset.deleteMany({ where: { id: createdPlaysetId } });
+      }
+    } catch {
+      /* best-effort */
+    }
+    // Safety net: remove a disposable user if a test failed before its own cleanup.
+    try {
+      if (autoCreatedUserId && SERVICE_ROLE_KEY) {
+        const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+        await admin.auth.admin.deleteUser(autoCreatedUserId);
       }
     } catch {
       /* best-effort */
@@ -244,31 +262,66 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
     expect(guestOk.status).toBe(200);
   });
 
-  it('derives creatorId from a designated test account (skipped without credentials)', async () => {
-    if (!TEST_EMAIL || !TEST_PASSWORD) {
-      process.stdout.write(
-        '[cloud-verify] valid-identity check SKIPPED: set CLOUD_TEST_EMAIL/CLOUD_TEST_PASSWORD in .env.cloud\n',
-      );
-      return;
+  it('derives creatorId from a verified account (designated or auto-created)', async () => {
+    let email = TEST_EMAIL;
+    let password = TEST_PASSWORD;
+    let disposableId: string | null = null;
+
+    if (!email || !password) {
+      if (!SERVICE_ROLE_KEY) {
+        process.stdout.write(
+          '[cloud-verify] valid-identity check SKIPPED: no designated account and no ' +
+            'SUPABASE_SERVICE_ROLE_KEY configured (this project requires email confirmation, ' +
+            'so a plain sign-up cannot sign in). See docs/SUPABASE_CLOUD_VERIFICATION.md.\n',
+        );
+        return;
+      }
+      // The privileged key is used ONLY to create an already-confirmed disposable user.
+      // Identity verification itself still uses the publishable key below.
+      const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      email = `cloud-verify-${randomUUID()}@example.com`;
+      password = `Cv-${randomUUID()}-aA1!`;
+      const { data: created, error: createErr } = await admin.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: true,
+      });
+      if (createErr || !created.user) throw createErr ?? new Error('admin.createUser failed');
+      disposableId = created.user.id;
+      autoCreatedUserId = created.user.id;
+      process.stdout.write('[cloud-verify] created a disposable, already-confirmed test user (credentials not printed)\n');
     }
-    const { data, error } = await supa.auth.signInWithPassword({ email: TEST_EMAIL, password: TEST_PASSWORD });
-    if (error || !data.session) throw error ?? new Error('no session');
-    const token = data.session.access_token;
 
-    const ok = await fetch(`${baseUrl}/test/creator-only`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(ok.status).toBe(200);
-    expect(((await ok.json()) as { creatorId: string }).creatorId).toBe(data.user.id);
+    try {
+      const { data, error } = await supa.auth.signInWithPassword({ email: email!, password: password! });
+      if (error || !data.session) throw error ?? new Error('no session');
+      const token = data.session.access_token;
 
-    const override = await fetch(`${baseUrl}/test/creator-only?creatorId=attacker`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ creatorId: 'attacker' }),
-    });
-    expect(override.status).toBe(200);
-    const body = (await override.json()) as { creatorId: string; suppliedCreatorId: string | null };
-    expect(body.suppliedCreatorId).toBe('attacker');
-    expect(body.creatorId).toBe(data.user.id);
-  }, 30_000);
+      const ok = await fetch(`${baseUrl}/test/creator-only`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(ok.status).toBe(200);
+      expect(((await ok.json()) as { creatorId: string }).creatorId).toBe(data.user.id);
+
+      const override = await fetch(`${baseUrl}/test/creator-only?creatorId=attacker`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ creatorId: 'attacker' }),
+      });
+      expect(override.status).toBe(200);
+      const body = (await override.json()) as { creatorId: string; suppliedCreatorId: string | null };
+      expect(body.suppliedCreatorId).toBe('attacker');
+      expect(body.creatorId).toBe(data.user.id);
+    } finally {
+      if (disposableId) {
+        const admin = createClient(SUPABASE_URL, SERVICE_ROLE_KEY!, {
+          auth: { persistSession: false, autoRefreshToken: false },
+        });
+        await admin.auth.admin.deleteUser(disposableId).catch(() => undefined);
+        autoCreatedUserId = null;
+      }
+    }
+  }, 60_000);
 });
