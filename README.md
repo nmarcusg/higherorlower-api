@@ -114,7 +114,7 @@ secret values. Credentials are never written to git or logs.
 
 One committed migration (`prisma/migrations`) creates exactly four tables:
 
-- `playsets` — id, `creatorId` (nullable scalar, null for system sets; **no foreign key** — owner values are Supabase user ids stored as text), title, description, metricName, metricUnit, visibility (`PUBLIC|UNLISTED|PRIVATE`), status (`DRAFT|PUBLISHED|ARCHIVED`), revision, timestamps.
+- `playsets` — id, `creatorId` (nullable scalar, null for system sets; **no foreign key** — owner values are Supabase user ids stored as text), title, description, metricName, metricUnit, visibility (`PUBLIC|UNLISTED|PRIVATE`), status (`DRAFT|PUBLISHED|ARCHIVED`), revision, timestamps; indexes on `(visibility, status)` and `(creatorId)` (the owner index backs `GET /me/playsets`).
 - `playset_items` — id, playsetId FK, name, numeric `value`, `displayValue`, optional `imageUrl`, `sourceLabel`, optional `sourceYear`, `sortOrder`; index on `playsetId`.
 - `game_sessions` — id, playsetId FK, mode, kind (`SOLO|ROOM`), status, rulesVersion, immutable `snapshot` JSON, hostActorId, hostTokenHash, credentialExpiresAt, optional unique roomCode, `settings` JSON, timestamps, finishedAt; indexes on `playsetId` and `status`.
 - `game_results` — id, sessionId FK, actorId, optional userId, nickname, tokenHash, credentialExpiresAt, status, score, eliminated, finishedAt; **unique `(sessionId, actorId)`**; index on `sessionId`.
@@ -134,10 +134,32 @@ No profiles, answers, rounds, rankings or guest-account tables.
 | POST | `/sessions/:id/answers` | bearer token | `{questionId, choice, requestId}`. |
 | POST | `/sessions/:id/end` | bearer token | Idempotent stop. |
 | GET | `/sessions/:id/results` | bearer token | Member-only finalized results (or `FINALIZING`). |
+| GET | `/me/playsets` | creator bearer | List the caller's own sets (any status/visibility), paginated. |
+| POST | `/me/playsets` | creator bearer | Create a `PRIVATE` draft; `items` required. |
+| GET | `/me/playsets/:id` | creator bearer | Owner detail **including numeric values**. |
+| PUT | `/me/playsets/:id` | creator bearer | Full replacement; reverts the set to `DRAFT`. Requires `items` + `expectedRevision`. |
+| POST | `/me/playsets/:id/publish` | creator bearer | Publish `PUBLIC`/`UNLISTED` (5–200 items, ≥2 distinct values). |
+| POST | `/me/playsets/:id/unpublish` | creator bearer | Return a published set to `DRAFT`. |
+| POST | `/me/playsets/:id/archive` | creator bearer | Archive (idempotent; **no rows are deleted**). |
 
 Errors are always safe: `{ code, message, requestId }` with `400/401/403/404/409/413/429/500`.
 Request bodies are validated with `.strict()` Zod schemas that reject unknown
 authority fields (for example `score`).
+
+### Request-body byte caps (distinct from field/item limits)
+
+Two independent byte caps apply to raw request bodies, per route family — these
+are **not** the same as the per-field string lengths or the 200-item limit in the
+creator schemas:
+
+- **Creator routes** (`/me/playsets*`): **128 KiB** (`128 * 1024 = 131072` bytes),
+  so a full 200-item payload fits. Exceeding it returns `413`
+  (`PAYLOAD_TOO_LARGE`).
+- **All other routes**: **32 KiB** (`32 * 1024 = 32768` bytes). Exceeding it
+  returns `413` (`PAYLOAD_TOO_LARGE`).
+
+Owner-scoped creator routes also apply a per-creator rate limiter keyed by the
+verified `creatorId` (plus an IPv6-safe IP component).
 
 ## Providers
 
@@ -193,13 +215,12 @@ Creator credentials stay separate from guest game tokens even though both use th
 a compact JWS, and each middleware accepts only its own shape. Guest solo (and future
 lobby create/join) remain **account-free**.
 
-Creator routes are **not implemented yet**. When added, mount the middleware on
-owner-scoped routes only:
-
-```ts
-const requireCreator = createRequireCreator(env);
-app.use('/api/v1/me/playsets', requireCreator, myPlaysetsRouter);
-```
+The middleware is mounted on the owner-scoped creator routes at
+`/api/v1/me/playsets` (see `src/playsets/creator-routes.ts`). Those routes apply,
+in order: `requireCreator` → a dedicated **128 KiB** JSON parser → a per-creator
+rate limiter keyed by the verified `creatorId`. Numeric item values are authoring
+input and are returned **only** on owner endpoints; the public playset payloads
+remain value-free.
 
 ## Security model
 

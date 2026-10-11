@@ -70,6 +70,7 @@ model Playset {
   sessions GameSession[]
 
   @@index([visibility, status])
+  @@index([creatorId])
   @@map("playsets")
 }
 

@@ -116,3 +116,26 @@ export function actorRateLimit(
     },
   });
 }
+
+/**
+ * Per-creator limiter. Mount it AFTER `requireCreator` so the key derives only
+ * from the verified `creatorId` (never from request fields) plus an IPv6-safe IP
+ * component. Defaults to the read budget; pass a larger limit for heavier writes.
+ */
+export function creatorRateLimit(
+  env: Env,
+  limit: number = env.rateLimit.readMax,
+): RateLimitRequestHandler {
+  return rateLimit({
+    windowMs: env.rateLimit.windowMs,
+    limit,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: limitedHandler,
+    keyGenerator: (req, res) => {
+      const ipKey = ipv6SafeKey(req.ip);
+      const creatorId = typeof res.locals.creatorId === 'string' ? res.locals.creatorId : '';
+      return creatorId ? `${ipKey}|${creatorId}` : ipKey;
+    },
+  });
+}

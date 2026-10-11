@@ -7,7 +7,9 @@ import type { PrismaClient } from '@prisma/client';
 import type { Env } from './env';
 import { ApiError, errorHandler, notFoundHandler } from './middleware/error-handler';
 import { globalRateLimit } from './middleware/rate-limit';
+import type { CreatorVerifier } from './middleware/creator-auth';
 import { createPlaysetsRouter } from './playsets/routes';
+import { createCreatorPlaysetsRouter } from './playsets/creator-routes';
 import { createGamesRouter } from './games/routes';
 import type { GameRuntime } from './games/runtime';
 
@@ -15,6 +17,8 @@ export interface AppDeps {
   env: Env;
   prisma: PrismaClient;
   runtime: GameRuntime;
+  /** Injection seam for owner-scoped creator routes (tests); defaults to Supabase. */
+  verifyCreator?: CreatorVerifier;
 }
 
 function requestContext(logger: Logger) {
@@ -59,7 +63,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-export function createApp({ env, prisma, runtime }: AppDeps): Express {
+export function createApp({ env, prisma, runtime, verifyCreator }: AppDeps): Express {
   const app = express();
   const logger = pino({
     level: env.logLevel,
@@ -88,13 +92,19 @@ export function createApp({ env, prisma, runtime }: AppDeps): Express {
         }
         callback(ApiError.forbidden('Origin not allowed.'));
       },
-      methods: ['GET', 'POST', 'OPTIONS'],
+      methods: ['GET', 'POST', 'PUT', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
       maxAge: 600,
     }),
   );
-  app.use(express.json({ limit: '32kb' }));
+
+  // The global limiter runs before any body parser. The creator router (mounted
+  // before the global 32 KiB parser) brings its own 128 KiB parser, so unrelated
+  // routes keep the 32 KiB cap while creator payloads may carry up to 200 items.
+  // The creator parser sets `req._body`, so the global parser never re-reads it.
   app.use(globalRateLimit(env));
+  app.use('/api/v1/me/playsets', createCreatorPlaysetsRouter({ prisma, env, verifyCreator }));
+  app.use(express.json({ limit: '32kb' }));
 
   app.get('/api/v1/health', (_req, res) => {
     res.json({ status: 'ok' });

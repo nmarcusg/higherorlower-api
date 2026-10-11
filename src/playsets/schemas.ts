@@ -19,3 +19,87 @@ export const playsetIdParamSchema = z.object({
 });
 
 export type ListPlaysetsQuery = z.infer<typeof listPlaysetsQuerySchema>;
+
+// --- Creator (owner-scoped) authoring -----------------------------------------
+//
+// Field and item limits are intentionally separate from the request-body byte
+// caps enforced in middleware (128 KiB for creator routes, 32 KiB elsewhere).
+// These bound individual strings and the number of items per set.
+
+export const CREATOR_TITLE_MIN = 3;
+export const CREATOR_TITLE_MAX = 100;
+export const CREATOR_DESCRIPTION_MAX = 500;
+export const CREATOR_METRIC_NAME_MAX = 60;
+export const CREATOR_METRIC_UNIT_MAX = 20;
+export const CREATOR_ITEMS_MAX = 200;
+export const CREATOR_PUBLISH_MIN_ITEMS = 5;
+export const CREATOR_ITEM_NAME_MAX = 100;
+export const CREATOR_DISPLAY_VALUE_MAX = 100;
+export const CREATOR_SOURCE_LABEL_MAX = 100;
+
+const creatorVisibility = z.enum(['PUBLIC', 'UNLISTED', 'PRIVATE']);
+
+/**
+ * A comparison value must be a finite JSON number. `NaN`/`Infinity` are rejected
+ * here; magnitude and scale are additionally enforced server-side after
+ * normalization (see `normalizeValue` in the service).
+ */
+const creatorItemValue = z.number().finite();
+
+const creatorItemFields = {
+  name: z.string().min(1).max(CREATOR_ITEM_NAME_MAX),
+  value: creatorItemValue,
+  displayValue: z.string().max(CREATOR_DISPLAY_VALUE_MAX).optional(),
+  sourceLabel: z.string().min(1).max(CREATOR_SOURCE_LABEL_MAX),
+  sourceYear: z.number().int().nullable().optional(),
+};
+
+/** Create item: the server owns `id` and `imageUrl`, so both are rejected. */
+export const createCreatorItemSchema = z.object(creatorItemFields).strict();
+
+/** Update item: an optional existing `id` marks a retained item; `imageUrl` is
+ * server-owned and rejected. */
+export const updateCreatorItemSchema = z
+  .object({ ...creatorItemFields, id: z.string().min(1).max(64).optional() })
+  .strict();
+
+const creatorPlaysetFields = {
+  title: z.string().min(CREATOR_TITLE_MIN).max(CREATOR_TITLE_MAX),
+  description: z.string().max(CREATOR_DESCRIPTION_MAX),
+  metricName: z.string().min(1).max(CREATOR_METRIC_NAME_MAX),
+  metricUnit: z.string().min(1).max(CREATOR_METRIC_UNIT_MAX),
+  visibility: creatorVisibility.optional(),
+};
+
+/**
+ * `POST /me/playsets`. Independent of the update schema (never `.extend()`d) so
+ * create-only rules (no item `id`) cannot leak into update.
+ */
+export const createCreatorPlaysetSchema = z
+  .object({
+    ...creatorPlaysetFields,
+    items: z.array(createCreatorItemSchema).min(1).max(CREATOR_ITEMS_MAX),
+  })
+  .strict();
+
+/**
+ * `PUT /me/playsets/:id`. `items` is **required** (full replacement, no default);
+ * an empty array is allowed while the set is a draft. `expectedRevision` is the
+ * optimistic-concurrency guard.
+ */
+export const updateCreatorPlaysetSchema = z
+  .object({
+    ...creatorPlaysetFields,
+    items: z.array(updateCreatorItemSchema).max(CREATOR_ITEMS_MAX),
+    expectedRevision: z.number().int().min(1),
+  })
+  .strict();
+
+/** Body for publish/unpublish/archive: optimistic-concurrency revision guard. */
+export const revisionBodySchema = z
+  .object({ expectedRevision: z.number().int().min(1) })
+  .strict();
+
+export type CreateCreatorPlaysetBody = z.infer<typeof createCreatorPlaysetSchema>;
+export type UpdateCreatorPlaysetBody = z.infer<typeof updateCreatorPlaysetSchema>;
+export type RevisionBody = z.infer<typeof revisionBodySchema>;

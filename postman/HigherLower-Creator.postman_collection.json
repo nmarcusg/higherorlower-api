@@ -1,0 +1,424 @@
+{
+  "info": {
+    "name": "Higher or Lower — Creator Playsets",
+    "_postman_id": "b7f1c2d4-0a3e-4f5b-8c6d-1e2f3a4b5c6d",
+    "description": "Owner-scoped creator playset CRUD for the Higher or Lower API.\n\nSetup:\n- Set baseUrl (collection variable or the local/Render environment).\n- Set creatorAToken and creatorBToken to Supabase Auth access tokens for two DIFFERENT creators. Both are type \"secret\" and empty by default; no credential is stored in this file.\n\nFolders:\n- Happy Path: create → get → update → publish → unpublish → archive → list.\n- Expected Errors: has its OWN setup (a fresh PRIVATE draft), so it never reuses the set archived by Happy Path.\n\nCleanup: archiving is NOT deletion. Archived rows persist in the database. The API never deletes playsets; remove test rows explicitly (e.g. a direct SQL delete) when finishing.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000/api/v1", "type": "string" },
+    { "key": "playsetId", "value": "", "type": "string" },
+    { "key": "revision", "value": "", "type": "string" },
+    { "key": "itemId", "value": "", "type": "string" },
+    { "key": "creatorAToken", "value": "", "type": "secret" },
+    { "key": "creatorBToken", "value": "", "type": "secret" }
+  ],
+  "item": [
+    {
+      "name": "Happy Path",
+      "description": "create → get → update → publish → unpublish → archive → list. Run top-to-bottom against a single creator (creatorAToken).",
+      "item": [
+        {
+          "name": "1. Create PRIVATE draft",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"title\":\"Postman Happy Path\",\"description\":\"Created by the Happy Path folder.\",\"metricName\":\"Metric\",\"metricUnit\":\"u\",\"items\":[{\"name\":\"One\",\"value\":1,\"sourceLabel\":\"s\"},{\"name\":\"Two\",\"value\":2,\"sourceLabel\":\"s\"},{\"name\":\"Three\",\"value\":3,\"sourceLabel\":\"s\"},{\"name\":\"Four\",\"value\":4,\"sourceLabel\":\"s\"},{\"name\":\"Five\",\"value\":5,\"sourceLabel\":\"s\"}]}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', function () { pm.response.to.have.status(201); });",
+                  "var json = pm.response.json();",
+                  "pm.test('PRIVATE draft with items', function () {",
+                  "  pm.expect(json.status).to.eql('DRAFT');",
+                  "  pm.expect(json.visibility).to.eql('PRIVATE');",
+                  "  pm.expect(json.items.length).to.eql(5);",
+                  "});",
+                  "pm.collectionVariables.set('playsetId', json.id);",
+                  "pm.collectionVariables.set('revision', String(json.revision));",
+                  "pm.collectionVariables.set('itemId', json.items[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2. Get draft",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+                  "var json = pm.response.json();",
+                  "pm.test('owner view includes numeric values, no hidden answers', function () {",
+                  "  pm.expect(json.items.length).to.be.above(0);",
+                  "  pm.expect(json.items[0]).to.have.property('value');",
+                  "  pm.expect(json.items[0]).to.not.have.property('correctChoice');",
+                  "  pm.expect(json).to.not.have.property('snapshot');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3. Update (replace items, set UNLISTED)",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"title\":\"Postman Happy Path\",\"description\":\"Updated body.\",\"metricName\":\"Metric\",\"metricUnit\":\"u\",\"visibility\":\"UNLISTED\",\"expectedRevision\":{{revision}},\"items\":[{\"id\":\"{{itemId}}\",\"name\":\"Retained\",\"value\":10,\"sourceLabel\":\"s\"},{\"name\":\"New A\",\"value\":20,\"sourceLabel\":\"s\"},{\"name\":\"New B\",\"value\":30,\"sourceLabel\":\"s\"},{\"name\":\"New C\",\"value\":40,\"sourceLabel\":\"s\"},{\"name\":\"New D\",\"value\":50,\"sourceLabel\":\"s\"}]}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+                  "var json = pm.response.json();",
+                  "pm.test('reverted to DRAFT and moved to UNLISTED', function () {",
+                  "  pm.expect(json.status).to.eql('DRAFT');",
+                  "  pm.expect(json.visibility).to.eql('UNLISTED');",
+                  "  pm.expect(json.items.length).to.eql(5);",
+                  "});",
+                  "pm.collectionVariables.set('revision', String(json.revision));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4. Publish",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"expectedRevision\":{{revision}}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}/publish"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+                  "var json = pm.response.json();",
+                  "pm.test('PUBLISHED', function () { pm.expect(json.status).to.eql('PUBLISHED'); });",
+                  "pm.collectionVariables.set('revision', String(json.revision));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5. Unpublish",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"expectedRevision\":{{revision}}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}/unpublish"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+                  "var json = pm.response.json();",
+                  "pm.test('DRAFT again', function () { pm.expect(json.status).to.eql('DRAFT'); });",
+                  "pm.collectionVariables.set('revision', String(json.revision));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "6. Archive (rows persist — not a delete)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"expectedRevision\":{{revision}}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}/archive"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+                  "var json = pm.response.json();",
+                  "pm.test('ARCHIVED (idempotent archive does not bump when already archived)', function () {",
+                  "  pm.expect(json.status).to.eql('ARCHIVED');",
+                  "});",
+                  "pm.collectionVariables.set('revision', String(json.revision));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "7. List owned playsets",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/me/playsets"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+                  "var json = pm.response.json();",
+                  "pm.test('contains the created set', function () {",
+                  "  var ids = json.playsets.map(function (p) { return p.id; });",
+                  "  pm.expect(ids).to.include(pm.collectionVariables.get('playsetId'));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Expected Errors",
+      "description": "Independently runnable: it creates its OWN fresh PRIVATE draft in the setup step (never the set archived by Happy Path). Requires both creatorAToken (owner) and creatorBToken (a different creator).",
+      "item": [
+        {
+          "name": "0. Setup — create fresh PRIVATE draft",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"title\":\"Postman Errors Set\",\"description\":\"Fresh PRIVATE draft for the Expected Errors folder.\",\"metricName\":\"Metric\",\"metricUnit\":\"u\",\"items\":[{\"name\":\"One\",\"value\":1,\"sourceLabel\":\"s\"},{\"name\":\"Two\",\"value\":2,\"sourceLabel\":\"s\"},{\"name\":\"Three\",\"value\":3,\"sourceLabel\":\"s\"},{\"name\":\"Four\",\"value\":4,\"sourceLabel\":\"s\"},{\"name\":\"Five\",\"value\":5,\"sourceLabel\":\"s\"}]}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('201 Created', function () { pm.response.to.have.status(201); });",
+                  "var json = pm.response.json();",
+                  "pm.collectionVariables.set('playsetId', json.id);",
+                  "pm.collectionVariables.set('revision', String(json.revision));",
+                  "pm.collectionVariables.set('itemId', json.items[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1. Missing token → 401",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "noauth" },
+            "url": "{{baseUrl}}/me/playsets"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('401 Unauthorized', function () { pm.response.to.have.status(401); });",
+                  "pm.test('safe error envelope', function () {",
+                  "  var b = pm.response.json();",
+                  "  pm.expect(b.code).to.eql('UNAUTHORIZED');",
+                  "  pm.expect(b).to.have.property('message');",
+                  "  pm.expect(b).to.have.property('requestId');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2. Invalid body (item id on create) → 400",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"title\":\"Bad item\",\"description\":\"\",\"metricName\":\"m\",\"metricUnit\":\"u\",\"items\":[{\"id\":\"client-supplied\",\"name\":\"A\",\"value\":1,\"sourceLabel\":\"s\"}]}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', function () { pm.response.to.have.status(400); });",
+                  "pm.test('VALIDATION_ERROR', function () { pm.expect(pm.response.json().code).to.eql('VALIDATION_ERROR'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3. Non-owner → 404",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorBToken}}", "type": "string" }] },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('404 Not Found', function () { pm.response.to.have.status(404); });",
+                  "pm.test('NOT_FOUND (ownership hidden)', function () { pm.expect(pm.response.json().code).to.eql('NOT_FOUND'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "4. Stale revision → 409",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"title\":\"Postman Errors Set\",\"description\":\"stale\",\"metricName\":\"Metric\",\"metricUnit\":\"u\",\"expectedRevision\":999999,\"items\":[{\"name\":\"One\",\"value\":1,\"sourceLabel\":\"s\"}]}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('409 Conflict', function () { pm.response.to.have.status(409); });",
+                  "pm.test('REVISION_CONFLICT', function () { pm.expect(pm.response.json().code).to.eql('REVISION_CONFLICT'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5. PRIVATE publish → 400",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{\"expectedRevision\":{{revision}}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets/{{playsetId}}/publish"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('400 Bad Request', function () { pm.response.to.have.status(400); });",
+                  "pm.test('PUBLISH_VISIBILITY_REQUIRED', function () { pm.expect(pm.response.json().code).to.eql('PUBLISH_VISIBILITY_REQUIRED'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "6. Oversized body (>128 KiB) → 413",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
+            "body": {
+              "mode": "raw",
+              "raw": "{{oversizedBody}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/me/playsets"
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Build a body well beyond the 128 KiB creator cap (200 items with long strings).",
+                  "var items = [];",
+                  "for (var i = 0; i < 200; i++) {",
+                  "  items.push({ name: 'Item ' + i + ' ' + new Array(121).join('x'), value: i + 1, sourceLabel: 'label ' + new Array(101).join('y') });",
+                  "}",
+                  "pm.variables.set('oversizedBody', JSON.stringify({ title: 'Big set', description: '', metricName: 'm', metricUnit: 'u', items: items }));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('413 Payload Too Large', function () { pm.response.to.have.status(413); });",
+                  "pm.test('PAYLOAD_TOO_LARGE', function () { pm.expect(pm.response.json().code).to.eql('PAYLOAD_TOO_LARGE'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

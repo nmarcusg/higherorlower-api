@@ -13,6 +13,10 @@ tags:
   - name: System
   - name: Playsets
   - name: Sessions
+  - name: Creator
+    description: >-
+      Owner-scoped playset authoring. Requires a Supabase Auth access token;
+      every operation is limited to the verified creator's own playsets.
 
 paths:
   /health:
@@ -265,8 +269,252 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /me/playsets:
+    get:
+      tags: [Creator]
+      summary: List the caller's own playsets (any status or visibility).
+      security:
+        - creatorAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: A page of the caller's playsets.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatorPlaysetPage'
+        '401':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Creator]
+      summary: Create a PRIVATE draft playset.
+      security:
+        - creatorAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCreatorPlaysetRequest'
+      responses:
+        '201':
+          description: The created PRIVATE draft (owner view includes numeric values).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatorPlayset'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/CreatorPayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Error'
+
+  /me/playsets/{id}:
+    get:
+      tags: [Creator]
+      summary: Read one of the caller's own playsets (owner view includes values).
+      security:
+        - creatorAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaysetId'
+      responses:
+        '200':
+          description: Owner detail, including numeric values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatorPlayset'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+    put:
+      tags: [Creator]
+      summary: Replace a playset's content and revert it to DRAFT.
+      security:
+        - creatorAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaysetId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCreatorPlaysetRequest'
+      responses:
+        '200':
+          description: The updated DRAFT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatorPlayset'
+        '400':
+          description: >-
+            VALIDATION_ERROR, VALUE_OUT_OF_RANGE, DUPLICATE_ITEM_ID or
+            INVALID_ITEM_ID.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: REVISION_CONFLICT (stale expectedRevision) or SET_ARCHIVED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/CreatorPayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /me/playsets/{id}/publish:
+    post:
+      tags: [Creator]
+      summary: Publish a PUBLIC/UNLISTED playset (5–200 items, ≥2 distinct values).
+      security:
+        - creatorAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaysetId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevisionRequest'
+      responses:
+        '200':
+          description: The published playset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatorPlayset'
+        '400':
+          description: >-
+            PUBLISH_ITEMS_OUT_OF_RANGE, PUBLISH_DISTINCT_VALUES_REQUIRED or
+            PUBLISH_VISIBILITY_REQUIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: REVISION_CONFLICT or SET_ARCHIVED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /me/playsets/{id}/unpublish:
+    post:
+      tags: [Creator]
+      summary: Return a published playset to an editable DRAFT.
+      security:
+        - creatorAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaysetId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevisionRequest'
+      responses:
+        '200':
+          description: The unpublished DRAFT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatorPlayset'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: REVISION_CONFLICT or SET_ARCHIVED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /me/playsets/{id}/archive:
+    post:
+      tags: [Creator]
+      summary: Archive a playset (idempotent; rows are never deleted).
+      security:
+        - creatorAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaysetId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevisionRequest'
+      responses:
+        '200':
+          description: The archived playset (unchanged and no revision bump if already archived).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatorPlayset'
+        '401':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: REVISION_CONFLICT.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
 components:
   securitySchemes:
+    creatorAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Supabase Auth access token (compact JWS). Verified server-side with
+        `supabase.auth.getUser`; `creatorId` is derived only from the verified
+        user id. Distinct from the opaque guest `gameToken`.
     gameToken:
       type: http
       scheme: bearer
@@ -307,6 +555,14 @@ components:
             $ref: '#/components/schemas/Error'
     PayloadTooLarge:
       description: Request body exceeds the 32kb limit (code PAYLOAD_TOO_LARGE).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    CreatorPayloadTooLarge:
+      description: >-
+        Creator request body exceeds the 128 KiB creator limit (code
+        PAYLOAD_TOO_LARGE). Separate from the 32 KiB cap on other routes.
       content:
         application/json:
           schema:
@@ -554,3 +810,197 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/PlaysetSummary'
+
+    PlaysetVisibility:
+      type: string
+      enum: [PUBLIC, UNLISTED, PRIVATE]
+
+    PlaysetStatus:
+      type: string
+      enum: [DRAFT, PUBLISHED, ARCHIVED]
+
+    CreateCreatorItem:
+      type: object
+      additionalProperties: false
+      required: [name, value, sourceLabel]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+        value:
+          type: number
+          description: >-
+            Finite comparison value. Magnitude must be < 1e24; stored at 6 dp
+            (half-up). `displayValue` defaults to the canonical stored string.
+        displayValue:
+          type: string
+          maxLength: 100
+        sourceLabel:
+          type: string
+          maxLength: 100
+        sourceYear:
+          type: [integer, 'null']
+
+    UpdateCreatorItem:
+      type: object
+      additionalProperties: false
+      required: [name, value, sourceLabel]
+      properties:
+        id:
+          type: string
+          description: Existing item id to retain (its stored image is preserved).
+        name:
+          type: string
+          maxLength: 100
+        value:
+          type: number
+        displayValue:
+          type: string
+          maxLength: 100
+        sourceLabel:
+          type: string
+          maxLength: 100
+        sourceYear:
+          type: [integer, 'null']
+
+    CreatorPlaysetItem:
+      type: object
+      description: Owner-only item view; includes the numeric value.
+      required: [id, name, value, displayValue, imageUrl, sourceLabel, sourceYear, sortOrder]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        value:
+          type: number
+          description: Numeric comparison value. Never exposed on public endpoints.
+        displayValue:
+          type: string
+        imageUrl:
+          type: [string, 'null']
+        sourceLabel:
+          type: string
+        sourceYear:
+          type: [integer, 'null']
+        sortOrder:
+          type: integer
+
+    CreatorPlaysetSummary:
+      type: object
+      required:
+        [id, title, description, metricName, metricUnit, visibility, status,
+         revision, itemCount, updatedAt]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        metricName:
+          type: string
+        metricUnit:
+          type: string
+        visibility:
+          $ref: '#/components/schemas/PlaysetVisibility'
+        status:
+          $ref: '#/components/schemas/PlaysetStatus'
+        revision:
+          type: integer
+        itemCount:
+          type: integer
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreatorPlayset:
+      allOf:
+        - $ref: '#/components/schemas/CreatorPlaysetSummary'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/CreatorPlaysetItem'
+
+    CreatorPlaysetPage:
+      type: object
+      required: [total, limit, offset, playsets]
+      properties:
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        playsets:
+          type: array
+          items:
+            $ref: '#/components/schemas/CreatorPlaysetSummary'
+
+    CreateCreatorPlaysetRequest:
+      type: object
+      additionalProperties: false
+      required: [title, description, metricName, metricUnit, items]
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        metricName:
+          type: string
+          maxLength: 60
+        metricUnit:
+          type: string
+          maxLength: 20
+        visibility:
+          $ref: '#/components/schemas/PlaysetVisibility'
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/CreateCreatorItem'
+
+    UpdateCreatorPlaysetRequest:
+      type: object
+      additionalProperties: false
+      required: [title, description, metricName, metricUnit, items, expectedRevision]
+      properties:
+        title:
+          type: string
+          minLength: 3
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        metricName:
+          type: string
+          maxLength: 60
+        metricUnit:
+          type: string
+          maxLength: 20
+        visibility:
+          $ref: '#/components/schemas/PlaysetVisibility'
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/UpdateCreatorItem'
+        expectedRevision:
+          type: integer
+          minimum: 1
+
+    RevisionRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision:
+          type: integer
+          minimum: 1
