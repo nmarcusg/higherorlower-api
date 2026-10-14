@@ -135,7 +135,7 @@ No profiles, answers, rounds, rankings or guest-account tables.
 | POST | `/sessions/:id/end` | bearer token | Idempotent stop. |
 | GET | `/sessions/:id/results` | bearer token | Member-only finalized results (or `FINALIZING`). |
 | GET | `/me/playsets` | creator bearer | List the caller's own sets (any status/visibility), paginated. |
-| POST | `/me/playsets` | creator bearer | Create a `PRIVATE` draft; `items` required. |
+| POST | `/me/playsets` | creator bearer | Create a `PRIVATE` draft; `items` optional (defaults to an empty draft). |
 | GET | `/me/playsets/:id` | creator bearer | Owner detail **including numeric values**. |
 | PUT | `/me/playsets/:id` | creator bearer | Full replacement; reverts the set to `DRAFT`. Requires `items` + `expectedRevision`. |
 | POST | `/me/playsets/:id/publish` | creator bearer | Publish `PUBLIC`/`UNLISTED` (5–200 items, ≥2 distinct values). |
@@ -315,5 +315,6 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
   until expiry (see Creator authentication); closing that gap is out of scope.
 - **Render Free has no pre-deploy command**; run migrations as an external
   controlled step or an explicit startup command (see Deployment).
-- `playsets.creatorId` is a nullable scalar with **no foreign key and no dedicated
-  index**; owner lookups will need an index when creator CRUD lands.
+- `playsets.creatorId` is a nullable scalar with **no foreign key** (owner values
+  are Supabase user ids stored as text); owner lookups are backed by the
+  `playsets_creatorId_idx` index.

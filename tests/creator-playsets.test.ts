@@ -184,11 +184,13 @@ describe('creator schemas (pure)', () => {
     expect(createCreatorPlaysetSchema.safeParse(validBody({ items: validItems(200) })).success).toBe(true);
   });
 
-  it('rejects unknown authority fields and a missing items array on create', () => {
+  it('rejects unknown authority fields and defaults an omitted items array on create', () => {
     expect(createCreatorPlaysetSchema.safeParse(validBody({ score: 9 })).success).toBe(false);
     expect(createCreatorPlaysetSchema.safeParse(validBody({ status: 'PUBLISHED' })).success).toBe(false);
     const { items: _items, ...withoutItems } = validBody();
-    expect(createCreatorPlaysetSchema.safeParse(withoutItems).success).toBe(false);
+    const parsed = createCreatorPlaysetSchema.safeParse(withoutItems);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) expect(parsed.data.items).toEqual([]);
   });
 
   it('update requires items and a positive expectedRevision', () => {
@@ -322,14 +324,6 @@ describe.skipIf(!hasDb)('Owner-scoped creator playset API', () => {
     expect(withId.status).toBe(400);
     expect(((await withId.json()) as { code: string }).code).toBe('VALIDATION_ERROR');
 
-    const { items: _items, ...withoutItems } = validBody();
-    const missing = await fetch(meUrl(), {
-      method: 'POST',
-      headers: bearerA,
-      body: JSON.stringify(withoutItems),
-    });
-    expect(missing.status).toBe(400);
-
     const tooMany = await fetch(meUrl(), {
       method: 'POST',
       headers: bearerA,
@@ -343,6 +337,21 @@ describe.skipIf(!hasDb)('Owner-scoped creator playset API', () => {
       body: JSON.stringify(validBody({ score: 999 })),
     });
     expect(unknownField.status).toBe(400);
+  });
+
+  it('creates an empty PRIVATE draft when items is omitted', async () => {
+    const { items: _items, ...withoutItems } = validBody();
+    const res = await fetch(meUrl(), {
+      method: 'POST',
+      headers: bearerA,
+      body: JSON.stringify(withoutItems),
+    });
+    expect(res.status).toBe(201);
+    const draft = (await res.json()) as CreatorPlaysetResponse;
+    expect(draft.items).toEqual([]);
+    expect(draft.revision).toBe(1);
+    expect(draft.status).toBe('DRAFT');
+    expect(draft.visibility).toBe('PRIVATE');
   });
 
   it('normalizes and range-checks values, and defaults displayValue from storage', async () => {

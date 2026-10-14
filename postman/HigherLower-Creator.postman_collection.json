@@ -382,6 +382,7 @@
           "name": "6. Oversized body (>128 KiB) → 413",
           "request": {
             "method": "POST",
+            "description": "The generated body exceeds the 128 KiB creator parser limit (131072 bytes), so express.json rejects it with 413 PAYLOAD_TOO_LARGE before schema validation runs.",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
             "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{creatorAToken}}", "type": "string" }] },
             "body": {
@@ -397,12 +398,11 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// Build a body well beyond the 128 KiB creator cap (200 items with long strings).",
-                  "var items = [];",
-                  "for (var i = 0; i < 200; i++) {",
-                  "  items.push({ name: 'Item ' + i + ' ' + new Array(121).join('x'), value: i + 1, sourceLabel: 'label ' + new Array(101).join('y') });",
-                  "}",
-                  "pm.variables.set('oversizedBody', JSON.stringify({ title: 'Big set', description: '', metricName: 'm', metricUnit: 'u', items: items }));"
+                  "// Build a raw body that genuinely exceeds the 128 KiB creator cap (131072 bytes).",
+                  "// A 140,000-char description makes the body ~140 KB, so the parser rejects it",
+                  "// with 413 before schema validation runs (the 500-char description cap never applies).",
+                  "var huge = new Array(140001).join('x');",
+                  "pm.variables.set('oversizedBody', JSON.stringify({ title: 'Big set', description: huge, metricName: 'm', metricUnit: 'u', items: [] }));"
                 ]
               }
             },

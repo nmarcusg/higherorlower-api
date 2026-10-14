@@ -30,7 +30,7 @@ export const CREATOR_TITLE_MIN = 3;
 export const CREATOR_TITLE_MAX = 100;
 export const CREATOR_DESCRIPTION_MAX = 500;
 export const CREATOR_METRIC_NAME_MAX = 60;
-export const CREATOR_METRIC_UNIT_MAX = 20;
+export const CREATOR_METRIC_UNIT_MAX = 60;
 export const CREATOR_ITEMS_MAX = 200;
 export const CREATOR_PUBLISH_MIN_ITEMS = 5;
 export const CREATOR_ITEM_NAME_MAX = 100;
@@ -78,7 +78,7 @@ const creatorPlaysetFields = {
 export const createCreatorPlaysetSchema = z
   .object({
     ...creatorPlaysetFields,
-    items: z.array(createCreatorItemSchema).min(1).max(CREATOR_ITEMS_MAX),
+    items: z.array(createCreatorItemSchema).max(CREATOR_ITEMS_MAX).default([]),
   })
   .strict();
 
