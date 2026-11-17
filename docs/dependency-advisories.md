@@ -16,6 +16,15 @@ repository root after a clean `npm ci` (Prisma Client 6.19.3 generated via the
 > There is no non-major fix available, so this is an **accepted release blocker**
 > for the current staging service rather than something resolvable with a focused
 > update; it would require a Prisma major.
+>
+> **Re-verified 17 November 2026 (Pass 1 baseline).** The audit set changed:
+> `body-parser`, `qs` and `zod` advisories were reported. Non-breaking fixes
+> updated `body-parser` (1.20.9) and `qs` (6.16.2); `zod` was upgraded to 4.6.7
+> (typecheck and all tests pass). The remaining production-reachable set is the
+> same **3 high** `deepmerge-ts` chain. A Prisma 7.10.1 upgrade removes it but
+> requires the Prisma 7 config/adapter migration; that was evaluated and
+> deliberately reverted as out of scope for Pass 1. See the 17 November section
+> at the end of this file.
 
 ## Summary
 
@@ -191,3 +200,86 @@ to take.
 
 Re-run `npm audit` and `npm audit --omit=dev` after any future dependency bump to
 refresh this record.
+
+## Re-verification — 17 November 2026 (Pass 1)
+
+Commands, from a clean install:
+
+```bash
+npm ci
+npm audit
+npm audit --omit=dev
+```
+
+### Initial result
+
+```text
+npm audit:            12 vulnerabilities (4 moderate, 6 high, 2 critical)
+npm audit --omit=dev:  6 vulnerabilities (1 moderate, 5 high)
+```
+
+New production-reachable findings compared with the 10 October record:
+
+- `body-parser < 1.20.9` — high, compressed-request trailing-bytes DoS.
+- `qs 6.7.0 - 6.16.0` — moderate, `arrayFormat: comma` TypeError DoS.
+- `zod < 4.6.6` — high, memory exhaustion on oversized constrained collections.
+
+### Fixes applied
+
+- Non-forced `npm audit fix` updated `body-parser` **1.20.8 → 1.20.9** and
+  `qs` **6.16.0 → 6.16.2**.
+- `zod` upgraded **3.24.x → 4.6.7**. `npm run typecheck`, the full database-backed
+  test suite, the pure suite, and `npm run build` all pass. No schema or
+  validation behavior changed.
+- No `overrides` were added.
+
+### Remaining result
+
+```text
+npm audit:            9 vulnerabilities (3 moderate, 4 high, 2 critical)
+npm audit --omit=dev: 3 high
+```
+
+The production-reachable set is still only:
+
+```text
+deepmerge-ts < 8.0.0
+  <- @prisma/config@6.x
+    <- prisma@6.x (peer of @prisma/client)
+```
+
+`@prisma/client` remains on `^6.2.1` and `prisma` remains on `^6.2.1`.
+
+### Prisma 7 evaluation
+
+`prisma`/`@prisma/client` 7.10.1 are outside the advisory's vulnerable range and
+would remove the remaining production high. They were installed and evaluated,
+then reverted because Prisma 7 rejects datasource `url`/`directUrl` in
+`schema.prisma` and requires:
+
+- a `prisma.config.ts` for Migrate URLs, and
+- a client adapter or Accelerate URL passed to `PrismaClient`.
+
+That is a connection/configuration migration, not a dependency bump. It is
+deferred until a dedicated pass can update `prisma.config.ts`, the runtime client
+construction, migration commands, and the Supabase/Render connection docs
+together. Reverting restored the tested Prisma 6 client.
+
+### Accepted risk
+
+- **Advisory:** `deepmerge-ts` stack exhaustion (GHSA-ggr8-5vv4-36mx).
+- **Production reachability:** through the Prisma CLI/config loader, not the
+  request runtime. The deployed process runs `node dist/server.js` and loads the
+  generated client; no request path merges user-controlled Prisma config.
+- **Compensating controls:** no user-supplied Prisma configuration, no
+  `prisma.config` parsing on the request path, migrations run only as a
+  controlled release step, and request bodies remain bounded (32 KiB general /
+  128 KiB creator).
+- **Review date:** re-check when Prisma 7 is adopted, or no later than the
+  deployment/handoff pass. Do not claim the production audit is clean.
+
+### Deferred dev-only findings
+
+`vitest` and its `vite`/`tinypool`/`esbuild`/`@vitest/mocker` chain remain
+dev-only. A fix requires `vitest@5`/`vite@6+`, a major test-toolchain change.
+They are not reachable from the deployed HTTP service.

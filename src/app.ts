@@ -12,6 +12,7 @@ import { createPlaysetsRouter } from './playsets/routes';
 import { createCreatorPlaysetsRouter } from './playsets/creator-routes';
 import { createGamesRouter } from './games/routes';
 import type { GameRuntime } from './games/runtime';
+import { buildInfo } from './build-info';
 
 export interface AppDeps {
   env: Env;
@@ -117,6 +118,13 @@ export function createApp({ env, prisma, runtime, verifyCreator }: AppDeps): Exp
     } catch {
       res.status(503).json({ status: 'unavailable' });
     }
+  });
+
+  app.get('/api/v1/version', (_req, res) => {
+    // Build identity is safe to expose, but it must never be cached across a
+    // deploy or include anything derived from secrets.
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildInfo(env.nodeEnv));
   });
 
   app.use('/api/v1/playsets', createPlaysetsRouter(prisma));

@@ -29,6 +29,7 @@
     "test:cloud": "node scripts/cloud-verify.mjs",
     "cloud:auth": "node scripts/cloud-verify.mjs --auth-only",
     "verify:deployed": "node scripts/verify-deployed.mjs",
+    "verify:creator": "node scripts/verify-creator-deployed.mjs",
     "postinstall": "prisma generate"
   },
   "dependencies": {
@@ -39,7 +40,7 @@
     "express-rate-limit": "^7.4.1",
     "helmet": "^8.0.0",
     "pino": "^9.5.0",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",

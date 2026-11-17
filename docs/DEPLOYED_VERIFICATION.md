@@ -9,6 +9,12 @@ PostgreSQL/Auth). This is backend-only: the frontend is not integrated.
 
 ```bash
 npm run verify:deployed -- --base https://higherorlower-api.onrender.com
+
+# Confirm the exact deployed commit after a deploy (recommended):
+npm run verify:deployed -- \
+  --base https://higherorlower-api.onrender.com \
+  --cold-start-timeout-ms 120000 \
+  --expect-commit <full-or-short-sha>
 ```
 
 ## One-time staging setup
@@ -35,6 +41,10 @@ a base URL and refuses loopback unless `--allow-local`. Game tokens are never
 printed, and every session it creates is deleted at the end.
 
 - `GET /health`, `GET /ready` (readiness = DB reachable) + first-request latency.
+  The first request uses `--cold-start-timeout-ms` (default 120000) so a Render
+  free-instance spin-up is reported, not treated as an immediate failure.
+- `GET /version` returns safe build identity. When `--expect-commit` is supplied,
+  the reported commit must match it; this is how a deploy is proven live.
 - `GET /playsets` (expects staging content).
 - **Classic:** hidden-answer omission in the payload; correct answer (+1); reveal
   timing ≈ 1500 ms; duplicate `requestId` retry is cached (no double score);
@@ -55,9 +65,10 @@ Output ends with `N passed, M failed, K skipped` and exits non-zero on failure.
 ```bash
 API=https://higherorlower-api.onrender.com
 
-# Liveness / readiness
+# Liveness / readiness / build identity
 curl -s $API/api/v1/health          # {"status":"ok"}
 curl -s $API/api/v1/ready           # {"status":"ready"}
+curl -s $API/api/v1/version         # safe build identity (no secrets)
 
 # Catalog (no numeric values exposed)
 curl -s "$API/api/v1/playsets?limit=10"
@@ -112,6 +123,9 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
 
 - Render free instances spin down when idle; the **first request after spin-down
   is a cold start** (seconds). `verify:deployed` reports that first-request time.
+- After a deploy, wait until `GET /api/v1/version` reports the expected commit
+  before treating health as proof. A healthy response can still come from the
+  previous instance during a rolling deploy.
 - The game runtime is **in-memory**: on any process restart (deploy, spin-down,
   crash) **active sessions are canceled**, not recovered — their `game_sessions`
   rows are marked `CANCELLED` on boot and a client would see that rather than a

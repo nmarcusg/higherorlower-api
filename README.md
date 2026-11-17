@@ -88,6 +88,8 @@ playset without `--force`**. Provider calls never run inside answer processing.
 | `RATE_LIMIT_ANSWER_MAX` | no | `600` | Answer submissions per window per IP. |
 | `LOG_LEVEL` | no | `info` | pino level. |
 | `TRUST_PROXY` | no | `0` | Trusted proxy hops (set `1` on Render for correct client IPs). |
+| `BUILD_COMMIT` | no | — | Fallback deployed SHA for `GET /version` when `RENDER_GIT_COMMIT` is absent. |
+| `BUILD_TIME` | no | — | Optional ISO-8601 build timestamp exposed by `GET /version`. |
 | `SUPABASE_URL` | creator routes | — | Supabase project URL (public). |
 | `SUPABASE_ANON_KEY` | creator routes | — | Supabase public anon/publishable key. Never the service role key. |
 | `TMDB_API_KEY` | live import only | — | Required by `npm run import:providers`. |
@@ -109,6 +111,8 @@ secret values. Credentials are never written to git or logs.
 | `prisma:generate` | Regenerate the Prisma client. |
 | `seed:fixtures` | Idempotently upsert the four synthetic system playsets. |
 | `import:providers` | Explicit, non-overwriting live provider import. |
+| `verify:deployed` | Cold-start-aware deployed HTTP verification, including build identity. |
+| `verify:creator` | Optional deployed creator CRUD smoke check using a designated Supabase test account. |
 
 ## Database schema
 
@@ -127,6 +131,7 @@ No profiles, answers, rounds, rankings or guest-account tables.
 | --- | --- | --- | --- |
 | GET | `/health` | none | Process health. |
 | GET | `/ready` | none | Bounded `SELECT 1`; `503` when the DB is unavailable. No secrets. |
+| GET | `/version` | none | Safe build identity: service, version, commit, build time, Node version, environment. No auth, `Cache-Control: no-store`. |
 | GET | `/playsets` | none | Published, public playset metadata, paginated (max page size 50). |
 | GET | `/playsets/:id` | none | Safe metadata + previews (no numeric answer values). |
 | POST | `/sessions` | rate-limited | Guest solo create `{playsetId, mode}` → `{sessionId, gameToken, state}`. |
@@ -160,6 +165,31 @@ creator schemas:
 
 Owner-scoped creator routes also apply a per-creator rate limiter keyed by the
 verified `creatorId` (plus an IPv6-safe IP component).
+
+### Build identity
+
+`GET /api/v1/version` is unauthenticated and returns only non-secret values:
+
+```json
+{
+  "service": "higher-or-lower-api",
+  "version": "0.1.0",
+  "commit": "9f04eb27411a3080fb873d0d4e3a6aef21f27550",
+  "commitShort": "9f04eb2",
+  "builtAt": null,
+  "node": "v22.11.0",
+  "environment": "production"
+}
+```
+
+- `RENDER_GIT_COMMIT` is preferred; `BUILD_COMMIT` is the fallback when the host
+  does not provide it. An empty `BUILD_COMMIT` is treated as unset.
+- `BUILD_TIME` is optional and is normalized to ISO-8601; an invalid value
+  becomes `null` rather than the current time.
+- An absent or malformed commit reports `"unknown"` / `null`, never a fabricated
+  SHA.
+- The endpoint never reads or serializes database URLs, Supabase/provider keys,
+  tokens, or an environment dump.
 
 ## Providers
 
@@ -293,10 +323,16 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
   `npm run test:cloud`, `npm run cloud:auth` (Auth-only). See
   [`docs/SUPABASE_CLOUD_VERIFICATION.md`](docs/SUPABASE_CLOUD_VERIFICATION.md).
 - `npm run verify:deployed -- --base <url>` exercises the **deployed** API
-  end-to-end (Classic/Time Attack flows, hidden answers, retries, CORS, limits).
+  end-to-end (Classic/Time Attack flows, hidden answers, retries, CORS, limits,
+  build identity). Use `--cold-start-timeout-ms` for Render free-instance
+  spin-up and `--expect-commit <sha>` to prove which commit is live.
   See [`docs/DEPLOYED_VERIFICATION.md`](docs/DEPLOYED_VERIFICATION.md). Entry
   points honour `ENV_FILE` (e.g. `ENV_FILE=.env.cloud npm run seed:fixtures`) so
   the hosted project can be targeted without changing `.env`.
+- `npm run verify:creator -- --base <url>` optionally proves the hosted creator
+  CRUD flow with the designated Supabase test account in `.env.cloud`. It is
+  skipped explicitly when those credentials are absent; it is never replaced by
+  a production test-login route.
 
 ### Known limitations / missing configuration
 

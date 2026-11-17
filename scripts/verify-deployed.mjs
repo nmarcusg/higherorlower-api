@@ -19,6 +19,8 @@
  * Usage:
  *   node scripts/verify-deployed.mjs --base https://higherorlower-api.onrender.com
  *   npm run verify:deployed -- --base https://higherorlower-api.onrender.com
+ *   npm run verify:deployed -- --base <url> --cold-start-timeout-ms 120000 \
+ *     --expect-commit <sha>
  * Loads `.env.cloud` (process-local) for DB access only; `.env` is untouched.
  */
 import { existsSync } from 'node:fs';
@@ -28,11 +30,27 @@ import path from 'node:path';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
-const BASE_ARG = argv.find((a) => a.startsWith('--base='))?.slice('--base='.length);
-const baseIndex = argv.indexOf('--base');
-const BASE = BASE_ARG || (baseIndex >= 0 ? argv[baseIndex + 1] : undefined) || process.env.API_BASE_URL;
+const argValue = (name) => {
+  const inline = argv.find((a) => a.startsWith(`${name}=`));
+  if (inline) return inline.slice(name.length + 1);
+  const index = argv.indexOf(name);
+  return index >= 0 ? argv[index + 1] : undefined;
+};
+const BASE = argValue('--base') || process.env.API_BASE_URL;
 const ALLOW_LOCAL = argv.includes('--allow-local');
+const EXPECT_COMMIT = argValue('--expect-commit');
+const COLD_START_TIMEOUT_MS = Number(argValue('--cold-start-timeout-ms') ?? 120_000);
 const ENV_FILE = path.join(REPO_ROOT, process.env.CLOUD_ENV_FILE || '.env.cloud');
+
+if (!Number.isFinite(COLD_START_TIMEOUT_MS) || COLD_START_TIMEOUT_MS < 1_000) {
+  process.stderr.write('[verify-deployed] ERROR: --cold-start-timeout-ms must be >= 1000.\n');
+  process.exit(2);
+}
+if (EXPECT_COMMIT && !/^[0-9a-f]{7,40}$/i.test(EXPECT_COMMIT)) {
+  process.stderr.write('[verify-deployed] ERROR: --expect-commit must be 7-40 hex characters.\n');
+  process.exit(2);
+}
+const EXPECTED_COMMIT = EXPECT_COMMIT ? EXPECT_COMMIT.toLowerCase() : undefined;
 
 if (!BASE) {
   process.stderr.write(
@@ -140,7 +158,7 @@ async function main() {
 
   // 1. Health / readiness (+ cold-start timing).
   const t0 = Date.now();
-  const health = await request('/api/v1/health', { timeoutMs: 90_000 });
+  const health = await request('/api/v1/health', { timeoutMs: COLD_START_TIMEOUT_MS });
   const coldMs = Date.now() - t0;
   health.status === 200 && health.json?.status === 'ok'
     ? ok('GET /health', `HTTP 200 (first request ${coldMs}ms)`)
@@ -150,14 +168,42 @@ async function main() {
     ? ok('GET /ready', 'HTTP 200')
     : bad('GET /ready', `HTTP ${ready.status}`);
 
-  // 2. Staging content.
+  // 2. Safe build identity.
+  const version = await request('/api/v1/version');
+  const build = version.json ?? {};
+  const buildRaw = JSON.stringify(build).toLowerCase();
+  const buildProblems = [];
+  if (version.status !== 200) buildProblems.push(`HTTP ${version.status}`);
+  if (build.service !== 'higher-or-lower-api') buildProblems.push('service mismatch');
+  if (typeof build.version !== 'string' || build.version.length === 0) buildProblems.push('version missing');
+  if (typeof build.node !== 'string' || build.node.length === 0) buildProblems.push('node missing');
+  if (build.commit !== 'unknown' && !/^[0-9a-f]{7,40}$/.test(build.commit ?? '')) {
+    buildProblems.push('commit malformed');
+  }
+  for (const forbidden of ['database_url', 'supabase', 'tmdb', 'token', 'secret', 'password']) {
+    if (buildRaw.includes(forbidden)) buildProblems.push(`leaks ${forbidden}`);
+  }
+  const commitMatches = EXPECTED_COMMIT
+    ? typeof build.commit === 'string' &&
+      (EXPECTED_COMMIT.length >= 40
+        ? build.commit === EXPECTED_COMMIT
+        : build.commit.startsWith(EXPECTED_COMMIT))
+    : true;
+  if (!commitMatches) {
+    buildProblems.push(`expected ${EXPECTED_COMMIT}, got ${build.commit ?? 'missing'}`);
+  }
+  buildProblems.length === 0
+    ? ok('GET /version', `${build.version} (${build.commitShort ?? 'unknown'})`)
+    : bad('GET /version', buildProblems.join('; '));
+
+  // 3. Staging content.
   const playsets = await request('/api/v1/playsets?limit=10');
   const list = playsets.json?.playsets ?? [];
   if (list.length >= 1) ok('GET /playsets', `${playsets.json.total} playset(s)`);
   else return bad('GET /playsets', 'no playable content (seed staging first)');
   const playsetId = list[0].id;
 
-  // 3. Classic flow.
+  // 4. Classic flow.
   process.stdout.write('\n[Classic]\n');
   const classic = await createSession(playsetId, 'CLASSIC');
   let state = classic.state;
@@ -229,13 +275,13 @@ async function main() {
       : bad('Classic results finalized', `status=${results?.status}`);
   }
 
-  // 4. Credential rejection.
+  // 5. Credential rejection.
   const noAuth = await request(`/api/v1/sessions/${classic.sessionId}`);
   noAuth.status === 401 ? ok('Missing token rejected', 'HTTP 401') : bad('Missing token rejected', `HTTP ${noAuth.status}`);
   const wrongAuth = await request(`/api/v1/sessions/${classic.sessionId}`, { token: 'a'.repeat(64) });
   wrongAuth.status === 403 ? ok('Foreign token rejected', 'HTTP 403') : bad('Foreign token rejected', `HTTP ${wrongAuth.status}`);
 
-  // 5. Time Attack flow.
+  // 6. Time Attack flow.
   process.stdout.write('\n[Time Attack]\n');
   const ta = await createSession(playsetId, 'TIME_ATTACK');
   state = ta.state;
@@ -279,7 +325,7 @@ async function main() {
       : bad('TA expiry ends the run', 'still running after 16 wrong answers');
   }
 
-  // 6. Explicit end + results.
+  // 7. Explicit end + results.
   const endS = await createSession(playsetId, 'CLASSIC');
   const ended = await request(`/api/v1/sessions/${endS.sessionId}/end`, { method: 'POST', token: endS.gameToken });
   ended.status === 200 && ended.json?.status === 'FINISHED'
@@ -296,7 +342,7 @@ async function main() {
     ? ok('Ended session results finalized')
     : bad('Ended session results finalized', `status=${endResults?.status}`);
 
-  // 7. CORS (bounded) and rate-limit headers.
+  // 8. CORS (bounded) and rate-limit headers.
   process.stdout.write('\n[Edge]\n');
   const cors = await request('/api/v1/health', { headers: { origin: 'https://not-allowed.example' } });
   cors.status === 403

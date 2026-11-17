@@ -64,6 +64,29 @@ paths:
                     type: string
                     const: unavailable
 
+  /version:
+    get:
+      tags: [System]
+      summary: Safe build identity for the running service.
+      description: >-
+        Returns only non-secret build metadata. No authentication is required and
+        the response is not cacheable across deploys. `commit` is `"unknown"`
+        when the host does not provide a valid commit.
+      responses:
+        '200':
+          description: Build identity.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BuildInfo'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /playsets:
     get:
       tags: [Playsets]
@@ -588,6 +611,32 @@ components:
     RuntimeStatus:
       type: string
       enum: [RUNNING, FINALIZING, FINISHED, CANCELLED]
+
+    BuildInfo:
+      type: object
+      additionalProperties: false
+      required: [service, version, commit, commitShort, builtAt, node, environment]
+      properties:
+        service:
+          type: string
+          const: higher-or-lower-api
+        version:
+          type: string
+        commit:
+          type: string
+          description: Full lowercase SHA, or `unknown` when not provided.
+          pattern: '^([0-9a-f]{7,40}|unknown)$'
+        commitShort:
+          type: [string, 'null']
+          pattern: '^[0-9a-f]{7}$'
+        builtAt:
+          type: [string, 'null']
+          format: date-time
+        node:
+          type: string
+        environment:
+          type: string
+          enum: [development, test, production]
 
     Error:
       type: object
