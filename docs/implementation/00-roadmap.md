@@ -1,8 +1,8 @@
 # Higher or Lower Backend — Delivery Roadmap
 
-**Status:** planning baseline, 17 November 2026. No implementation has started for
-the passes below. Pass 1 is the only pass with an approved-for-review
-implementation contract so far.
+**Status:** all eight passes implemented and locally verified on 17 November 2026.
+The only open external item is Render deployment verification + the multi-client
+runner from a network-enabled machine. See `08-review.md`.
 
 This roadmap replaces the delivery ordering in
 [`higher_lower_backend_implementation_plan_v4.md`](../higher_lower_backend_implementation_plan_v4.md)
@@ -79,11 +79,18 @@ Pass 1 does not need these, but Pass 6 cannot start without them:
 5. Tie handling, all-eliminated/one-survivor behavior, disconnect treatment.
 6. Room capacity, minimum players, host reconnect grace, and unstarted expiry.
 
-The Pass 6/7 contracts will state concrete defaults and tests; they remain
-proposals until approved.
+Pass 6/7 froze these defaults and tests:
+PVP_SPEED 5×15s / speed formula; PVP_SCORE_RACE 5 min / +1 / private progression;
+PVP_SPEED_STREAK ×1.25/×1.5/×2 at 3/5/8; PVP_SPEED_HP 100 HP / 25 damage / no heal.
 
 ## Document map
 
-- [`01-verified-baseline.md`](01-verified-baseline.md) — current reviewable contract.
-- Later passes will add `02-category-catalog.md` through
-  `08-deployment-handoff.md` before their implementation starts.
+- [`01-verified-baseline.md`](01-verified-baseline.md)
+- [`02-category-catalog.md`](02-category-catalog.md)
+- [`03-content-ingestion.md`](03-content-ingestion.md)
+- [`04-custom-playset-api.md`](04-custom-playset-api.md)
+- [`05-guest-room-lifecycle.md`](05-guest-room-lifecycle.md)
+- [`06-multiplayer-speed.md`](06-multiplayer-speed.md)
+- [`07-multiplayer-presets.md`](07-multiplayer-presets.md)
+- [`08-deployment-handoff.md`](08-deployment-handoff.md)
+- Matching `*-review.md` files record the verification evidence.
