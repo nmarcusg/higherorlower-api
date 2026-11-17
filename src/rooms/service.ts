@@ -4,6 +4,7 @@ import { ApiError } from '../middleware/error-handler';
 import { hashToken } from '../middleware/game-auth';
 import { loadSessionContent } from '../playsets/service';
 import {
+  isRoomMode,
   LOBBY_TTL_MS,
   presetForMode,
   ROOM_CODE_ALPHABET,
@@ -105,7 +106,7 @@ export function generateRoomCode(): string {
 
 export function readRoomSettings(session: { settings: Prisma.JsonValue }): RoomSettings {
   const raw = (session.settings ?? {}) as Partial<RoomSettings>;
-  const mode: RoomMode = raw.mode === 'PVP_SPEED' ? 'PVP_SPEED' : 'PVP_SPEED';
+  const mode: RoomMode = isRoomMode(raw.mode) ? raw.mode : 'PVP_SPEED';
   const base = presetForMode(mode);
   return {
     ...base,

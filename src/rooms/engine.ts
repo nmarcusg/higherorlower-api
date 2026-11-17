@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { RoomSettings } from './presets';
+import type { RoomSettings, ScoringMode, StreakThreshold } from './presets';
 
 export type EnginePhase = 'COUNTDOWN' | 'QUESTION' | 'REVEAL' | 'FINISHED';
 export type EngineChoice = 'HIGHER' | 'LOWER';
@@ -24,6 +24,11 @@ export interface EngineSettings {
   roundCount: number;
   roundDurationMs: number;
   revealDurationMs: number;
+  scoringMode: ScoringMode;
+  maxHp: number;
+  wrongDamage: number;
+  healPerCorrect: number;
+  streakThresholds: StreakThreshold[];
 }
 
 export interface QuestionView {
@@ -50,6 +55,10 @@ export interface RoundAnswerView {
   correct: boolean | null;
   points: number;
   score: number;
+  streak: number;
+  maxStreak: number;
+  hp: number;
+  eliminated: boolean;
 }
 
 export interface RoundResultView {
@@ -67,6 +76,10 @@ export interface StandingsEntry {
   actorId: string;
   nickname: string;
   score: number;
+  streak: number;
+  maxStreak: number;
+  hp: number;
+  eliminated: boolean;
 }
 
 export interface EnginePublicState {
@@ -88,6 +101,10 @@ export interface EnginePublicState {
     choice: EngineChoice | null;
     pointsThisRound: number | null;
     score: number;
+    streak: number;
+    maxStreak: number;
+    hp: number;
+    eliminated: boolean;
   };
   standings: StandingsEntry[] | null;
   roundResult: RoundResultView | null;
@@ -105,6 +122,8 @@ export interface AnswerAck {
 export interface EngineEvent {
   type: 'QUESTION_OPENED' | 'REVEAL' | 'FINISHED';
   stateVersion: number;
+  /** Present for per-player progression (score race). */
+  actorId?: string;
 }
 
 export class EngineError extends Error {
@@ -123,6 +142,10 @@ interface PlayerState {
   actorId: string;
   nickname: string;
   score: number;
+  streak: number;
+  maxStreak: number;
+  hp: number;
+  eliminated: boolean;
 }
 
 interface StoredAnswer {
@@ -209,6 +232,13 @@ export class SpeedEngine {
       roundCount: clampInt(input.settings.roundCount, 1, 50),
       roundDurationMs: clampInt(input.settings.roundDurationMs, 1_000, 600_000),
       revealDurationMs: clampInt(input.settings.revealDurationMs, 0, 60_000),
+      scoringMode: input.settings.scoringMode ?? 'speed',
+      maxHp: clampInt(input.settings.maxHp ?? 100, 1, 100_000),
+      wrongDamage: clampInt(input.settings.wrongDamage ?? 25, 0, 100_000),
+      healPerCorrect: clampInt(input.settings.healPerCorrect ?? 0, 0, 100_000),
+      streakThresholds: [...(input.settings.streakThresholds ?? [])].sort(
+        (a, b) => a.atStreak - b.atStreak,
+      ),
     };
     this.startsAtValue = input.startTime + this.settings.countdownMs;
 
@@ -217,6 +247,10 @@ export class SpeedEngine {
         actorId: player.actorId,
         nickname: player.nickname,
         score: 0,
+        streak: 0,
+        maxStreak: 0,
+        hp: this.settings.maxHp,
+        eliminated: false,
       });
     }
   }
@@ -289,6 +323,14 @@ export class SpeedEngine {
     events.push({ type: 'QUESTION_OPENED', stateVersion: this.stateVersionValue });
   }
 
+  private streakMultiplier(streak: number): number {
+    let multiplier = 1;
+    for (const threshold of this.settings.streakThresholds) {
+      if (streak >= threshold.atStreak) multiplier = threshold.multiplier;
+    }
+    return multiplier;
+  }
+
   private pickPair(): { left: EngineItem; right: EngineItem } {
     const pick = (): EngineItem => {
       const index = Math.min(
@@ -316,7 +358,32 @@ export class SpeedEngine {
 
     for (const player of this.players.values()) {
       const answer = this.answers.get(player.actorId);
-      if (answer?.correct) player.score += answer.points;
+      if (player.eliminated) {
+        if (answer) answer.points = 0;
+        continue;
+      }
+      if (answer?.correct) {
+        const nextStreak = player.streak + 1;
+        const multiplier =
+          this.settings.scoringMode === 'streak'
+            ? this.streakMultiplier(nextStreak)
+            : 1;
+        const finalPoints = Math.floor(answer.points * multiplier);
+        player.score += finalPoints;
+        player.streak = nextStreak;
+        player.maxStreak = Math.max(player.maxStreak, nextStreak);
+        if (this.settings.scoringMode === 'hp' && this.settings.healPerCorrect > 0) {
+          player.hp = Math.min(this.settings.maxHp, player.hp + this.settings.healPerCorrect);
+        }
+        answer.points = finalPoints;
+      } else {
+        player.streak = 0;
+        if (this.settings.scoringMode === 'hp') {
+          player.hp = Math.max(0, player.hp - this.settings.wrongDamage);
+          if (player.hp === 0) player.eliminated = true;
+        }
+        if (answer) answer.points = 0;
+      }
     }
     question.revealEndsAt = at + this.settings.revealDurationMs;
     this.phaseValue = 'REVEAL';
@@ -332,6 +399,10 @@ export class SpeedEngine {
         correct: answer ? answer.correct : null,
         points: answer?.points ?? 0,
         score: player.score,
+        streak: player.streak,
+        maxStreak: player.maxStreak,
+        hp: player.hp,
+        eliminated: player.eliminated,
       };
     });
     this.roundResultValue = {
@@ -364,6 +435,9 @@ export class SpeedEngine {
     if (!player) {
       throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
     }
+    if (player.eliminated) {
+      throw new EngineError(409, 'ELIMINATED', 'You have been eliminated.');
+    }
     const receiptKey = `${input.questionId}:${input.requestId}`;
     const receipts = this.receipts.get(input.actorId);
     const cached = receipts?.get(receiptKey);
@@ -375,6 +449,9 @@ export class SpeedEngine {
     }
     if (question.id !== input.questionId) {
       throw new EngineError(409, 'STALE_QUESTION', 'This question is no longer active.');
+    }
+    if (input.receivedAt < question.opensAt) {
+      throw new EngineError(409, 'QUESTION_NOT_OPEN', 'This question is not open yet.');
     }
     if (input.receivedAt >= question.closesAt) {
       throw new EngineError(409, 'DEADLINE_PASSED', 'The answer deadline has passed.');
@@ -466,6 +543,10 @@ export class SpeedEngine {
         choice: revealed ? answer?.choice ?? null : null,
         pointsThisRound: revealed ? answer?.points ?? 0 : null,
         score: player.score,
+        streak: player.streak,
+        maxStreak: player.maxStreak,
+        hp: player.hp,
+        eliminated: player.eliminated,
       },
       standings: revealed ? this.standings() : null,
       roundResult: revealed ? this.roundResultValue : null,
@@ -495,16 +576,31 @@ export class SpeedEngine {
         actorId: player.actorId,
         nickname: player.nickname,
         score: player.score,
+        streak: player.streak,
+        maxStreak: player.maxStreak,
+        hp: player.hp,
+        eliminated: player.eliminated,
       };
     });
   }
 
-  finalScores(): Array<{ actorId: string; nickname: string; score: number; eliminated: boolean }> {
+  finalScores(): Array<{
+    actorId: string;
+    nickname: string;
+    score: number;
+    eliminated: boolean;
+    maxStreak: number;
+    finalHp: number | null;
+    eliminationReason: string | null;
+  }> {
     return [...this.players.values()].map((player) => ({
       actorId: player.actorId,
       nickname: player.nickname,
       score: player.score,
-      eliminated: false,
+      eliminated: player.eliminated,
+      maxStreak: player.maxStreak,
+      finalHp: this.settings.scoringMode === 'hp' ? player.hp : null,
+      eliminationReason: player.eliminated ? 'HP_DEPLETED' : null,
     }));
   }
 }

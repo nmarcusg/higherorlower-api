@@ -76,7 +76,13 @@ question the right item has no `value`/`displayValue`, and `standings` is `null`
 
 Per-actor `EnginePublicState` for the shared question. Both players receive the
 same `question.id`, `left`, `right.id`, `closesAt` and `stateVersion`; only
-`you.submitted` differs.
+`you.submitted` differs. Not used by `PVP_SCORE_RACE`.
+
+### `question:advanced`
+
+Sent only to the affected player in `PVP_SCORE_RACE` when their private next
+question opens. Payload is that player's `ScoreRaceState`. Other players never
+receive this player's pair.
 
 ### `answer:accepted`
 
@@ -124,15 +130,38 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 `ROOM_NOT_RUNNING`, `STALE_QUESTION`, `ALREADY_ANSWERED`, `DEADLINE_PASSED`,
 `NOT_A_PLAYER`, `REMOVED_FROM_ROOM`.
 
-## Speed rules (PVP_SPEED v1)
+## Presets
+
+| Mode | Rules version | Transport behavior |
+| --- | --- | --- |
+| `PVP_SPEED` | `pvp-speed-1.0.0` | Shared rounds; private acceptance; shared reveal. |
+| `PVP_SCORE_RACE` | `pvp-score-race-1.0.0` | 5-minute fixed race; private independent questions; immediate private correctness; public scores only. |
+| `PVP_SPEED_STREAK` | `pvp-speed-streak-1.0.0` | Shared rounds; speed points × approved streak multiplier; streak shown at reveal. |
+| `PVP_SPEED_HP` | `pvp-speed-hp-1.0.0` | Shared rounds; wrong/no answer loses HP; 0 HP eliminates; HP shown at reveal. |
+
+### Shared-round rules (PVP_SPEED / STREAK / HP)
 
 - 5 rounds; 15s per question; 3s reveal; 3s countdown (defaults).
 - All active players share one pair and one `closesAt`.
-- Correct score: `100 + floor(900 * remainingMs / roundDurationMs)`.
-- Wrong or no answer: `0`.
-- No streak/HP in this preset.
+- Speed base score: `100 + floor(900 * remainingMs / roundDurationMs)`.
+- Wrong or no answer: `0` speed points.
+- Streak multipliers: ×1.25 at 3, ×1.5 at 5, ×2 at 8; wrong/timeout resets.
+- HP: 100 max, 25 damage on wrong/timeout, no healing in this preset; 0 HP eliminates.
 - Standings rank by total points; tied scores share a rank.
-- Round result and standings are revealed only after the deadline closes.
+- Correctness, right value, per-round deltas, streak/HP changes and standings are
+  revealed only after the deadline closes.
+
+### Score race rules (PVP_SCORE_RACE)
+
+- Fixed 5-minute match after a 3s countdown.
+- Each player has a private question stream from the same frozen item pool.
+- Correct answer: +1; wrong: 0; both advance after the same feedback delay.
+- The answer ack and `answer:accepted` include that player's own `correct`, `points`
+  and `score` (private). The next private question is announced with
+  `question:advanced` after the feedback delay.
+- Public `standings:updated` contains scores only; it never contains another
+  player's current pair.
+- At the match deadline the room finishes; late answers → `DEADLINE_PASSED`.
 
 ## Safety and limits
 

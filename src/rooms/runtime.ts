@@ -9,6 +9,7 @@ import {
   type EnginePublicState,
   type AnswerAck,
 } from './engine';
+import { ScoreRaceEngine, type ScoreRaceAck, type ScoreRaceState } from './score-race-engine';
 
 export interface RoomSocket {
   id: string;
@@ -21,6 +22,9 @@ export interface RoomStanding {
   nickname: string;
   score: number;
   eliminated: boolean;
+  maxStreak?: number;
+  finalHp?: number | null;
+  eliminationReason?: string | null;
 }
 
 export interface RoomFinalizePayload {
@@ -48,7 +52,7 @@ export interface RoomRuntimeDeps {
 export interface ActiveRoom {
   sessionId: string;
   roomCode: string;
-  engine: SpeedEngine;
+  engine: SpeedEngine | ScoreRaceEngine;
   sockets: Map<string, RoomSocket>;
   queue: Promise<void>;
   finalizing: boolean;
@@ -153,7 +157,7 @@ export class RoomRuntime {
       throw new EngineError(409, 'ROOM_NOT_ENOUGH_PLAYERS', 'The room needs at least two players.');
     }
     const settings = readRoomSettings(session);
-    const engine = new SpeedEngine({
+    const engineInput = {
       sessionId,
       players,
       items: snapshotItems(session.snapshot),
@@ -162,7 +166,10 @@ export class RoomRuntime {
       rulesVersion: session.rulesVersion,
       random: this.random,
       questionIds: this.questionIds,
-    });
+    };
+    const engine = session.mode === 'PVP_SCORE_RACE'
+      ? new ScoreRaceEngine(engineInput)
+      : new SpeedEngine(engineInput);
     const room: ActiveRoom = {
       sessionId,
       roomCode: session.roomCode ?? '',
@@ -307,7 +314,7 @@ export class RoomRuntime {
     sessionId: string,
     actorId: string,
     input: { questionId: string; choice: EngineChoice; requestId: string },
-  ): Promise<AnswerAck> {
+  ): Promise<AnswerAck | ScoreRaceAck> {
     let room: ActiveRoom | null | undefined = this.rooms.get(sessionId);
     if (!room) room = await this.ensureRoom(sessionId);
     if (!room) {
@@ -317,18 +324,24 @@ export class RoomRuntime {
       throw new EngineError(403, 'NOT_ATTACHED', 'Attach to the room before answering.');
     }
     const receivedAt = this.now();
-    return this.enqueue(room, () =>
-      room.engine.answer({
+    return this.enqueue(room, () => {
+      const ack = room.engine.answer({
         actorId,
         questionId: input.questionId,
         choice: input.choice,
         requestId: input.requestId,
         receivedAt,
-      }),
-    );
+      });
+      if (room.engine.mode === 'PVP_SCORE_RACE') {
+        const socket = room.sockets.get(actorId);
+        if (socket) this.emitState(socket, actorId, room, receivedAt);
+        this.broadcastStandings(room, receivedAt);
+      }
+      return ack;
+    });
   }
 
-  stateFor(sessionId: string, actorId: string): EnginePublicState | null {
+  stateFor(sessionId: string, actorId: string): EnginePublicState | ScoreRaceState | null {
     const room = this.rooms.get(sessionId);
     return room ? room.engine.stateFor(actorId, this.now()) : null;
   }
@@ -355,15 +368,26 @@ export class RoomRuntime {
 
   private async publishEvent(room: ActiveRoom, event: EngineEvent, now: number): Promise<void> {
     if (event.type === 'QUESTION_OPENED') {
-      this.broadcastState(room, now, 'round:opened');
+      const eventName = room.engine.mode === 'PVP_SCORE_RACE' ? 'question:advanced' : 'round:opened';
+      if (event.actorId) {
+        const socket = room.sockets.get(event.actorId);
+        if (socket) {
+          try {
+            const state = room.engine.stateFor(event.actorId, now);
+            socket.emit('room:state', state);
+            socket.emit(eventName, state);
+          } catch {
+            // Removed players are handled by disconnectActor.
+          }
+        }
+      } else {
+        this.broadcastState(room, now, eventName);
+      }
       return;
     }
     if (event.type === 'REVEAL') {
       this.broadcastState(room, now, 'round:reveal');
-      const standings = room.engine.standings();
-      for (const socket of room.sockets.values()) {
-        socket.emit('standings:updated', { sessionId: room.sessionId, standings, serverNow: now });
-      }
+      this.broadcastStandings(room, now);
       return;
     }
     if (event.type === 'FINISHED') {
@@ -414,10 +438,17 @@ export class RoomRuntime {
     }
   }
 
+  private broadcastStandings(room: ActiveRoom, now: number): void {
+    const standings = room.engine.standings();
+    for (const socket of room.sockets.values()) {
+      socket.emit('standings:updated', { sessionId: room.sessionId, standings, serverNow: now });
+    }
+  }
+
   private broadcastState(
     room: ActiveRoom,
     now: number,
-    eventName: 'round:opened' | 'round:reveal' | 'room:state',
+    eventName: 'round:opened' | 'round:reveal' | 'question:advanced' | 'room:state',
   ): void {
     for (const [actorId, socket] of room.sockets) {
       try {
@@ -492,6 +523,9 @@ export function createRoomFinalizer(prisma: PrismaClient): RoomFinalizer {
               status: 'FINALIZED',
               score: standing.score,
               eliminated: standing.eliminated,
+              maxStreak: standing.maxStreak ?? 0,
+              finalHp: standing.finalHp ?? null,
+              eliminationReason: standing.eliminationReason ?? null,
               finishedAt: payload.finishedAt,
               credentialExpiresAt: payload.credentialExpiresAt,
             },

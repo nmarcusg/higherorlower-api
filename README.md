@@ -134,8 +134,8 @@ Committed migrations (`prisma/migrations`) create the catalog plus four gameplay
 - `categories` — 11 stable catalog IDs, domain/value kind, metric name/unit, provider key/metric/URL, provenance, optional logical `playsetId` (**no foreign key**), refresh status/freshness, sort order. Availability is computed, not stored.
 - `playsets` — id, `creatorId` (nullable scalar, null for system sets; **no foreign key** — owner values are Supabase user ids stored as text), title, description, metricName, metricUnit, visibility (`PUBLIC|UNLISTED|PRIVATE`), status (`DRAFT|PUBLISHED|ARCHIVED`), revision, timestamps; indexes on `(visibility, status)` and `(creatorId)` (the owner index backs `GET /me/playsets`).
 - `playset_items` — id, playsetId FK, name, numeric `value`, `displayValue`, optional `imageUrl`, `sourceLabel`, optional `sourceYear`, `sortOrder`; index on `playsetId`.
-- `game_sessions` — id, playsetId FK, mode (`CLASSIC|TIME_ATTACK|PVP_SPEED`), kind (`SOLO|ROOM`), status (`LOBBY|RUNNING|FINALIZING|FINISHED|CANCELLED`), rulesVersion, immutable `snapshot` JSON, hostActorId, hostTokenHash, credentialExpiresAt, optional unique roomCode, `settings` JSON, timestamps, startedAt, finishedAt; indexes on `playsetId` and `status`.
-- `game_results` — id, sessionId FK, actorId, optional userId, nickname, tokenHash, credentialExpiresAt, status, score, eliminated, finishedAt; **unique `(sessionId, actorId)`**; indexes on `sessionId` and `tokenHash`.
+- `game_sessions` — id, playsetId FK, mode (`CLASSIC|TIME_ATTACK|PVP_SPEED|PVP_SCORE_RACE|PVP_SPEED_STREAK|PVP_SPEED_HP`), kind (`SOLO|ROOM`), status (`LOBBY|RUNNING|FINALIZING|FINISHED|CANCELLED`), rulesVersion, immutable `snapshot` JSON, hostActorId, hostTokenHash, credentialExpiresAt, optional unique roomCode, `settings` JSON, timestamps, startedAt, finishedAt; indexes on `playsetId` and `status`.
+- `game_results` — id, sessionId FK, actorId, optional userId, nickname, tokenHash, credentialExpiresAt, status, score, eliminated, maxStreak, finalHp, eliminationReason, finishedAt; **unique `(sessionId, actorId)`**; indexes on `sessionId` and `tokenHash`.
 
 No profiles, answers, rounds, rankings or guest-account tables.
 
@@ -261,8 +261,17 @@ revision and returns a one-time opaque game token.
   scores `100 + floor(900 * remainingMs / roundDurationMs)`; wrong/no answer
   scores 0. Acceptance is private; correctness, the right value, per-round deltas
   and standings are withheld until the synchronized reveal.
+- `PVP_SCORE_RACE`: fixed 5-minute race, private independent questions, +1 per
+  correct, 0 for wrong, equal feedback delay; public scores only.
+- `PVP_SPEED_STREAK`: `PVP_SPEED` timing with ×1.25/×1.5/×2 multipliers at
+  streaks 3/5/8; wrong/timeout resets.
+- `PVP_SPEED_HP`: `PVP_SPEED` timing with 100 HP and 25 damage on wrong/timeout;
+  0 HP eliminates. No healing in this preset.
+- Each preset has a separate mode ID and rules version; Classic/Time Attack are
+  unchanged.
 - Results are saved atomically: one transaction finalizes the session and every
-  active participant row before `room:ended` is emitted.
+  active participant row (score, max streak, final HP, elimination reason) before
+  `room:ended` is emitted.
 
 ## Providers
 

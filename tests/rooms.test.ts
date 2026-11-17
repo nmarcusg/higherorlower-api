@@ -173,6 +173,27 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
     const publicRoom = await createRoom('Host', 'room-public');
     expect(publicRoom.state.status).toBe('LOBBY');
 
+    for (const mode of [
+      'PVP_SPEED',
+      'PVP_SCORE_RACE',
+      'PVP_SPEED_STREAK',
+      'PVP_SPEED_HP',
+    ]) {
+      const res = await post('/api/v1/rooms', {
+        playsetId: 'system-movies',
+        nickname: `Host ${mode}`,
+        mode,
+      });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as RoomCreateResponse & {
+        state: RoomState & { settings: { rulesVersion: string; mode: string } };
+      };
+      expect(body.state.settings.mode).toBe(mode);
+      expect(body.state.settings.rulesVersion).toContain(
+        mode === 'PVP_SPEED' ? 'pvp-speed-1.0.0' : mode.toLowerCase().replace(/_/g, '-'),
+      );
+    }
+
     const privateRoom = await post('/api/v1/rooms', {
       playsetId: 'room-private',
       nickname: 'Host',

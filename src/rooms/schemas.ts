@@ -41,7 +41,7 @@ export const createRoomSchema = z
   .object({
     playsetId: identifier,
     nickname,
-    mode: z.enum(['PVP_SPEED']),
+    mode: z.enum(['PVP_SPEED', 'PVP_SCORE_RACE', 'PVP_SPEED_STREAK', 'PVP_SPEED_HP']),
   })
   .strict();
 

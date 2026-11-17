@@ -35,6 +35,9 @@ enum GameMode {
   CLASSIC
   TIME_ATTACK
   PVP_SPEED
+  PVP_SCORE_RACE
+  PVP_SPEED_STREAK
+  PVP_SPEED_HP
 }
 
 enum GameKind {
@@ -181,6 +184,9 @@ model GameResult {
   status             GameResultStatus
   score              Int              @default(0)
   eliminated         Boolean          @default(false)
+  maxStreak          Int              @default(0)
+  finalHp            Int?
+  eliminationReason  String?
   finishedAt         DateTime?
   createdAt          DateTime         @default(now())
 

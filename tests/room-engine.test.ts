@@ -139,7 +139,7 @@ describe('SpeedEngine', () => {
     );
     expect(host.you.pointsThisRound).toBe(775);
     expect(guest.you.pointsThisRound).toBe(0);
-    expect(host.standings).toEqual([
+    expect(host.standings).toMatchObject([
       { rank: 1, actorId: 'host', nickname: 'Host', score: 775 },
       { rank: 2, actorId: 'guest', nickname: 'Guest', score: 0 },
     ]);

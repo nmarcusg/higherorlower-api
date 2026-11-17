@@ -1003,7 +1003,7 @@ components:
 
     RoomMode:
       type: string
-      enum: [PVP_SPEED]
+      enum: [PVP_SPEED, PVP_SCORE_RACE, PVP_SPEED_STREAK, PVP_SPEED_HP]
 
     RoomStatus:
       type: string
@@ -1016,6 +1016,29 @@ components:
         [mode, rulesVersion, minPlayers, maxPlayers, lobbyTtlMs, hostGraceMs,
          countdownMs, roundCount, roundDurationMs, revealDurationMs]
       properties:
+        scoringMode:
+          type: string
+          enum: [speed, streak, hp]
+        matchDurationMs:
+          type: integer
+        feedbackDelayMs:
+          type: integer
+        maxHp:
+          type: integer
+        wrongDamage:
+          type: integer
+        healPerCorrect:
+          type: integer
+        streakThresholds:
+          type: array
+          items:
+            type: object
+            required: [atStreak, multiplier]
+            properties:
+              atStreak:
+                type: integer
+              multiplier:
+                type: number
         mode:
           $ref: '#/components/schemas/RoomMode'
         rulesVersion:
@@ -1216,6 +1239,12 @@ components:
                 type: integer
               eliminated:
                 type: boolean
+              maxStreak:
+                type: integer
+              finalHp:
+                type: [integer, 'null']
+              eliminationReason:
+                type: [string, 'null']
 
     RoomLeaveResult:
       type: object

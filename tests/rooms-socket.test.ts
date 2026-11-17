@@ -157,14 +157,14 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
     });
   }
 
-  async function createAndJoin(): Promise<{
+  async function createAndJoin(mode = 'PVP_SPEED'): Promise<{
     host: RoomCredential;
     guest: RoomCredential;
   }> {
     const hostRes = await post('/api/v1/rooms', {
       playsetId: 'system-movies',
       nickname: 'Host',
-      mode: 'PVP_SPEED',
+      mode,
     });
     expect(hostRes.status).toBe(201);
     const host = (await hostRes.json()) as RoomCredential;
@@ -198,6 +198,24 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
     const res = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
     expect(res.status).toBe(200);
     expect(((await res.json()) as RoomState).status).toBe('RUNNING');
+  }
+
+  async function shortenRace(roomId: string): Promise<void> {
+    const session = await prisma.gameSession.findUniqueOrThrow({ where: { id: roomId } });
+    await prisma.gameSession.update({
+      where: { id: roomId },
+      data: {
+        settings: {
+          ...(session.settings as Record<string, unknown>),
+          countdownMs: 500,
+          matchDurationMs: 1_200,
+          feedbackDelayMs: 100,
+          roundCount: 0,
+          roundDurationMs: 0,
+          revealDurationMs: 0,
+        },
+      },
+    });
   }
 
   async function correctChoice(state: EngineState): Promise<'HIGHER' | 'LOWER'> {
@@ -302,6 +320,68 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
       const hostResult = session.results.find((result) => result.actorId === host.state.you.actorId);
       const guestResult = session.results.find((result) => result.actorId === guest.state.you.actorId);
       expect(hostResult?.score).toBeGreaterThan(guestResult?.score ?? -1);
+    } finally {
+      hostSocket.disconnect();
+      guestSocket.disconnect();
+    }
+  }, 20_000);
+
+  it('runs PVP_SCORE_RACE with independent private questions', async () => {
+    const { host, guest } = await createAndJoin('PVP_SCORE_RACE');
+    await shortenRace(host.sessionId);
+    const startRes = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
+    expect(startRes.status).toBe(200);
+
+    const hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+    const guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+    try {
+      await Promise.all([
+        once<unknown>(hostSocket, 'room:attached'),
+        once<unknown>(guestSocket, 'room:attached'),
+      ]);
+      const [hostQuestion, guestQuestion] = await Promise.all([
+        once<EngineState>(hostSocket, 'question:advanced'),
+        once<EngineState>(guestSocket, 'question:advanced'),
+      ]);
+      expect(hostQuestion.question?.id).not.toBe(guestQuestion.question?.id);
+      expect(hostQuestion.question?.right).not.toHaveProperty('value');
+
+      const standings = once<{ standings: Array<{ actorId: string; score: number }> }>(
+        guestSocket,
+        'standings:updated',
+      );
+      const endedHost = once<{ status: string }>(hostSocket, 'room:ended');
+      const endedGuest = once<{ status: string }>(guestSocket, 'room:ended');
+
+      const hostChoice = await correctChoice(hostQuestion);
+      const hostAck = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', {
+        questionId: hostQuestion.question!.id,
+        choice: hostChoice,
+        requestId: 'race-h1',
+      });
+      expect(hostAck).toMatchObject({ ok: true, correct: true, points: 1, score: 1 });
+      const publicStandings = await standings;
+      expect(publicStandings.standings.find((row) => row.actorId === host.state.you.actorId)?.score).toBe(1);
+
+      const guestChoice = await correctChoice(guestQuestion);
+      const guestAck = await emitAck<Record<string, unknown>>(guestSocket, 'room:answer', {
+        questionId: guestQuestion.question!.id,
+        choice: guestChoice === 'HIGHER' ? 'LOWER' : 'HIGHER',
+        requestId: 'race-g1',
+      });
+      expect(guestAck).toMatchObject({ ok: true, correct: false, points: 0, score: 0 });
+
+      const [endedH] = await Promise.all([endedHost, endedGuest]);
+      expect(endedH.status).toBe('FINISHED');
+      const session = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: host.sessionId },
+        include: { results: true },
+      });
+      expect(session.status).toBe('FINISHED');
+      const hostResult = session.results.find((result) => result.actorId === host.state.you.actorId);
+      const guestResult = session.results.find((result) => result.actorId === guest.state.you.actorId);
+      expect(hostResult).toMatchObject({ status: 'FINALIZED', score: 1 });
+      expect(guestResult).toMatchObject({ status: 'FINALIZED', score: 0 });
     } finally {
       hostSocket.disconnect();
       guestSocket.disconnect();
