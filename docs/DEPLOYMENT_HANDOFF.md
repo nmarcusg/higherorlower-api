@@ -1,0 +1,233 @@
+# Deployment and Backend Handoff
+
+This is the operational contract for the current backend. It covers the HTTP and
+Socket.IO service, migrations, environment, restart behavior, cleanup, limits,
+diagnostics and the multi-client runner.
+
+## 1. Runtime shape
+
+- One Node 22 + Express + Socket.IO process per deployment.
+- One PostgreSQL database via Prisma.
+- Solo sessions and live rooms are in-memory; membership, snapshots, terminal
+  status and results are persisted.
+- **Do not run multiple instances behind a load balancer.** The current design has
+  no Redis Socket.IO adapter or cross-instance room coordination. Scale up, not
+  out, until that changes.
+- Images remain out of scope; no upload endpoint is provided.
+
+## 2. Release sequence
+
+```bash
+npm ci
+npx prisma migrate deploy      # controlled release step, forward-only
+npm run build
+npm start
+```
+
+- `npm run seed:fixtures` is for local/staging only. It writes synthetic content
+  and must never run against a production content database.
+- Use `DIRECT_URL` for migrations and `DATABASE_URL` for runtime. Both need TLS
+  (`sslmode=require`) on Supabase.
+- Never use `prisma migrate dev`, `db push`, or a destructive reset against a
+  hosted database.
+- Migrations are forward-only. If a release must be rolled back, roll back the
+  Render deploy; do not reverse migrations on live data without a separate plan.
+
+Current migrations:
+
+1. `20261007180216_init`
+2. `20261008155958_membership_active_result`
+3. `20261011220638_creator_playset_owner_index`
+4. `20261117060355_category_catalog`
+5. `20261117061904_room_lifecycle`
+6. `20261117063540_multiplayer_presets`
+
+## 3. Render configuration
+
+| Setting | Value |
+| --- | --- |
+| Branch | `main` |
+| Build command | `npm ci && npm run build` |
+| Start command | `npm start` (`node dist/server.js`) |
+| Health check | `/api/v1/ready` (DB check) or `/api/v1/health` |
+| Node | 22 |
+| Instances | 1 |
+| `TRUST_PROXY` | `1` behind Render's proxy |
+| `FRONTEND_ORIGINS` | exact deployed frontend origin(s), comma-separated |
+
+Render supplies `RENDER_GIT_COMMIT`. The public
+`GET /api/v1/version` reports that commit; verify it after every deploy:
+
+```bash
+npm run verify:deployed -- \
+  --base https://higherorlower-api.onrender.com \
+  --cold-start-timeout-ms 120000 \
+  --expect-commit <deployed-sha>
+```
+
+The first request may be a cold start. The verifier records first-request latency
+and does not treat a successful cold start as a failure.
+
+## 4. Environment matrix
+
+| Variable | Required | Default | Notes |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | yes | — | Runtime pooler/session/direct URL with TLS. |
+| `DIRECT_URL` | yes | — | Migration/session/direct URL. |
+| `FRONTEND_ORIGINS` | production | — | Exact browser origins; no `*`. Used by Express CORS and Socket.IO CORS. |
+| `GAME_TOKEN_TTL_DAYS` | no | `7` | Opaque guest credential lifetime. |
+| `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no | `60000` / `300` | Global HTTP limit. |
+| `RATE_LIMIT_SESSION_MAX` | no | `20` | Session/room create/join limit. |
+| `RATE_LIMIT_ANSWER_MAX` / `RATE_LIMIT_READ_MAX` | no | `600` / `1200` | Per-actor answer/read budgets. |
+| `LOG_LEVEL` | no | `info` | pino level. |
+| `TRUST_PROXY` | production | `0` | Set `1` on Render. |
+| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `20` | Concurrent Socket.IO connections per IP. |
+| `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
+| `SUPABASE_URL` / `SUPABASE_ANON_KEY` | creator routes | — | Public anon/publishable key only; never service role. |
+| `TMDB_API_KEY` | catalog refresh | — | TMDB categories need it to become `SUPPORTED`. |
+| `RAWG_API_KEY` / `YOUTUBE_API_KEY` | no | — | Reserved for unavailable adapters. |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | no | — | Reserved for the Twitch adapter. |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Reserved for Spotify adapters. |
+| `BUILD_COMMIT` / `BUILD_TIME` | no | — | Safe build fallback values; `RENDER_GIT_COMMIT` is preferred. |
+
+Never put service-role keys, provider secrets or database URLs in frontend
+configuration or public responses.
+
+## 5. CORS and Socket.IO
+
+- Express allows only exact `FRONTEND_ORIGINS`; disallowed browser origins receive
+  `403`.
+- Socket.IO uses the same allowlist. Requests with no `Origin` (the Node runner,
+  server-side clients) are allowed; browser origins are checked.
+- Socket handshake requires `{ sessionId, gameToken }`. The token is hashed and
+  matched to membership; clients cannot supply an `actorId`.
+- Socket message cap: 16 KiB. Ping timeout 20s, ping interval 25s.
+- Lifecycle mutations remain HTTP-authoritative; sockets do attach/resync/answer
+  only. See [`SOCKET_CONTRACT.md`](SOCKET_CONTRACT.md).
+
+## 6. Restart behavior
+
+On boot the service calls the orphan-session cleanup:
+
+- `RUNNING` and `FINALIZING` sessions are marked `CANCELLED`; active memberships
+  become `ABANDONED`.
+- Live in-memory rooms/solo engines are not recovered. Clients must read HTTP room
+  state/results and, for an in-progress match, treat it as cancelled.
+- `LOBBY` rooms are not cancelled at boot; the 60-second sweep cancels lobbies
+  older than 30 minutes, and join/state checks expire them lazily.
+
+Graceful shutdown:
+
+1. Stop the lobby sweep and live room timers.
+2. Emit `room:ended` `CANCELLED` to live room sockets, then close Socket.IO.
+3. Stop/cancel the solo runtime.
+4. Close the HTTP server and disconnect Prisma.
+5. Force-exit after 5 seconds if connections do not drain.
+
+A restart is not a way to migrate live matches. Schedule deploys outside active
+sessions.
+
+## 7. Cleanup
+
+Expired lobbies are cancelled automatically (60s sweep; 30-minute TTL). Terminal
+records are retained until an operator cleans them:
+
+```bash
+npm run cleanup:records -- --days 30          # dry run (default)
+npm run cleanup:records -- --days 30 --apply  # delete
+```
+
+The cleanup deletes only `FINISHED`/`CANCELLED` sessions with `finishedAt` older
+than the window and their results. It never deletes playsets, catalog rows, active
+sessions or lobby rows. Run it from an environment with `DATABASE_URL`; use a
+disposable/staging database first to confirm counts.
+
+## 8. Limits
+
+| Limit | Value |
+| --- | --- |
+| General HTTP body | 32 KiB |
+| Creator HTTP body | 128 KiB |
+| Room players | 2–8 |
+| Lobby TTL | 30 minutes |
+| PVP_SPEED / STREAK / HP | 5 rounds × 15s, 3s reveal, 3s countdown |
+| PVP_SCORE_RACE | 5-minute match, 3s countdown, 500ms feedback |
+| Answers | One per player per question/round |
+| Socket connections / events | 20 per IP / 20 per socket per second (configurable) |
+| Socket message | 16 KiB |
+| Guest token TTL | 7 days (configurable) |
+| Creator playable content | 5–200 items, ≥2 distinct values |
+| Room code | 6 chars from an unambiguous alphabet; unique |
+
+Capacity, expiry, concurrency and kick/leave rules are enforced by the room
+service and row locks; see the room tests.
+
+## 9. Diagnostics
+
+- `GET /api/v1/health` — process liveness.
+- `GET /api/v1/ready` — bounded `SELECT 1`; `503` when DB is unavailable.
+- `GET /api/v1/version` — safe build identity; no auth, no secrets.
+- `GET /api/v1/categories` — availability/freshness (no provider calls).
+- Room/session status and result status are persisted and exposed to credential
+  holders.
+- Structured logs include method, path, status, duration, request id and
+  answer-processing latency. Logs redact authorization/token/password fields.
+- Room finalization failures are logged as `ROOM_FINALIZE_FAILED` and retried; a
+  result is not reported saved before its transaction commits.
+- No Prometheus/metrics endpoint is included; use Render logs and the health/ready
+  endpoints.
+
+## 10. Contracts
+
+- HTTP: [`openapi.yaml`](openapi.yaml).
+- Socket.IO: [`SOCKET_CONTRACT.md`](SOCKET_CONTRACT.md).
+- Postman: `postman/HigherLower-Creator`, `HigherLower-Catalog`,
+  `HigherLower-Rooms`.
+- Deployed verification: [`DEPLOYED_VERIFICATION.md`](DEPLOYED_VERIFICATION.md).
+
+## 11. Multi-client runner
+
+No frontend or database access is required:
+
+```bash
+# Default PVP_SPEED, 2 clients
+npm run multiplayer:run -- --base http://localhost:3000
+
+# Three clients, score race
+npm run multiplayer:run -- --base http://localhost:3000 --players 3 --mode PVP_SCORE_RACE
+
+# Against Render
+npm run multiplayer:run -- --base https://higherorlower-api.onrender.com --players 2
+
+# Fast transport smoke (ends after the first reveal/answer)
+npm run multiplayer:run -- --base http://localhost:3000 --mode PVP_SCORE_RACE --smoke
+```
+
+The runner creates a room, joins guests, attaches real Socket.IO clients, starts,
+answers, prints reveals/standings, reads saved results and ends the room. It never
+prints tokens and never calls a provider.
+
+## 12. Known limitations
+
+- Render deployment could not be verified from the implementation sandbox; the
+  HTTP verifier and runner must be run from a network-enabled machine.
+- Single process only; no Redis adapter / multi-instance support.
+- Live match restart recovery is not implemented (cancelled on boot).
+- RAWG/YouTube/Twitch/Spotify adapters are not implemented; music monthly
+  listeners has no supported public API.
+- Images/uploads are out of scope.
+- The remaining Prisma `deepmerge-ts` high advisory is accepted and documented in
+  [`dependency-advisories.md`](dependency-advisories.md).
+
+## 13. Handoff acceptance
+
+- [x] Controlled migration sequence documented.
+- [x] Environment matrix documented.
+- [x] CORS/socket configuration documented.
+- [x] Restart behavior documented and implemented.
+- [x] Cleanup command with dry-run/apply.
+- [x] Rate/body/room/socket limits documented and enforced.
+- [x] Diagnostics and safe logs documented.
+- [x] HTTP and Socket.IO contracts.
+- [x] Node multi-client runner implemented and smoke-tested locally.
+- [ ] Render deploy + runner verified from a network-enabled machine.

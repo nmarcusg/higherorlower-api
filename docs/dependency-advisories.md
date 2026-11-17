@@ -283,3 +283,10 @@ together. Reverting restored the tested Prisma 6 client.
 `vitest` and its `vite`/`tinypool`/`esbuild`/`@vitest/mocker` chain remain
 dev-only. A fix requires `vitest@5`/`vite@6+`, a major test-toolchain change.
 They are not reachable from the deployed HTTP service.
+
+### Pass 8 re-check (Socket.IO included)
+
+Adding `socket.io`/`socket.io-client` 4.8.4 did not add a production advisory.
+`npm audit --omit=dev` remains **3 high** from the accepted
+`deepmerge-ts → @prisma/config → prisma` chain. Dev-only vitest findings are
+unchanged. No new accepted risk was introduced for multiplayer.

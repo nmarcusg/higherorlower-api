@@ -32,6 +32,8 @@
     "cloud:auth": "node scripts/cloud-verify.mjs --auth-only",
     "verify:deployed": "node scripts/verify-deployed.mjs",
     "verify:creator": "node scripts/verify-creator-deployed.mjs",
+    "multiplayer:run": "node scripts/multiplayer-runner.mjs",
+    "cleanup:records": "node scripts/cleanup-records.mjs",
     "postinstall": "prisma generate"
   },
   "dependencies": {

@@ -139,11 +139,13 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
 | Layer | Command | Status |
 | --- | --- | --- |
 | Deployed HTTP API (Render) | `npm run verify:deployed -- --base …` | 30 checks; local production build passes 30/30, re-run against Render |
+| Multi-client HTTP/Socket.IO | `npm run multiplayer:run -- --base …` | local smoke run passes; run full/PVP modes against Render |
 | Creator identity (local harness → hosted Supabase Auth) | `npm run cloud:auth` | pass (auto-created disposable user) |
 | Hosted DB (tables, migrations, RLS, grants, persistence) | `npm run test:cloud` | pass |
 | Local DB/API integration (Docker PostgreSQL) | `npm test` | pass |
 | Pure engine/unit (no DB) | `DATABASE_URL= npm test` | pass |
 
-The deployed commit cannot be confirmed from the public URL (no version endpoint
-and no Render API access); it is inferred from the branch/deploy configuration,
-not from a successful health response.
+The public API now exposes `GET /api/v1/version`; use
+`--expect-commit <sha>` to prove the deployed commit. A health response alone is
+not proof during a rolling deploy. Render verification remains pending in the
+implementation sandbox because the target is unreachable there.

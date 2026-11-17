@@ -95,6 +95,8 @@ session creation, scoring, or catalog reads.
 | `RATE_LIMIT_ANSWER_MAX` | no | `600` | Answer submissions per window per IP. |
 | `LOG_LEVEL` | no | `info` | pino level. |
 | `TRUST_PROXY` | no | `0` | Trusted proxy hops (set `1` on Render for correct client IPs). |
+| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `20` | Concurrent Socket.IO connections per IP. |
+| `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
 | `BUILD_COMMIT` | no | — | Fallback deployed SHA for `GET /version` when `RENDER_GIT_COMMIT` is absent. |
 | `BUILD_TIME` | no | — | Optional ISO-8601 build timestamp exposed by `GET /version`. |
 | `SUPABASE_URL` | creator routes | — | Supabase project URL (public). |
@@ -126,6 +128,8 @@ secret values. Credentials are never written to git or logs.
 | `import:providers` | Backward-compatible alias for `catalog:refresh --all`. |
 | `verify:deployed` | Cold-start-aware deployed HTTP verification, including build identity. |
 | `verify:creator` | Optional deployed creator CRUD smoke check using a designated Supabase test account. |
+| `multiplayer:run` | Node multi-client HTTP/Socket.IO runner (no frontend required). |
+| `cleanup:records` | Scoped terminal-session cleanup; dry-run by default, `--apply` to delete. |
 
 ## Database schema
 
@@ -365,6 +369,10 @@ if expiry happens during reveal. Duplicate answers are idempotent per `requestId
 
 ## Deployment (Render)
 
+Operational details for migrations, env vars, CORS/socket config, restart
+behavior, cleanup, limits, diagnostics and the handoff runner live in
+[`docs/DEPLOYMENT_HANDOFF.md`](docs/DEPLOYMENT_HANDOFF.md).
+
 - Express runs as one persistent Render web service; the runtime is single-process
   and in-memory (no Redis, no scale-out).
 - Binding/port: the server listens on `env.port` via `app.listen(env.port)` in
@@ -419,6 +427,9 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
   CRUD flow with the designated Supabase test account in `.env.cloud`. It is
   skipped explicitly when those credentials are absent; it is never replaced by
   a production test-login route.
+- `npm run multiplayer:run -- --base <url> [--players 2..8] [--mode PVP_SPEED|PVP_SCORE_RACE|PVP_SPEED_STREAK|PVP_SPEED_HP]`
+  demonstrates multiplayer with real HTTP + Socket.IO clients and no frontend.
+  Add `--smoke` to stop after the first reveal/answer.
 
 ### Known limitations / missing configuration
 

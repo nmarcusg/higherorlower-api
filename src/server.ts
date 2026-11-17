@@ -73,7 +73,14 @@ async function main(): Promise<void> {
     pingTimeout: 20_000,
     pingInterval: 25_000,
   });
-  attachRoomSockets(io, { prisma, runtime: roomRuntime });
+  attachRoomSockets(io, {
+    prisma,
+    runtime: roomRuntime,
+    limits: {
+      maxConnectionsPerIp: env.roomLimits?.maxSocketConnectionsPerIp,
+      maxEventsPerSecond: env.roomLimits?.maxEventsPerSecond,
+    },
+  });
   roomRuntime.start();
 
   server.listen(env.port, () => {

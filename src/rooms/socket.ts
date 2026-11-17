@@ -5,10 +5,21 @@ import { EngineError } from './engine';
 import type { RoomRuntime } from './runtime';
 import { socketAnswerSchema } from './schemas';
 
+export interface RoomSocketLimits {
+  maxConnectionsPerIp: number;
+  maxEventsPerSecond: number;
+}
+
 export interface RoomSocketDeps {
   prisma: PrismaClient;
   runtime: RoomRuntime;
+  limits?: Partial<RoomSocketLimits>;
 }
+
+const DEFAULT_LIMITS: RoomSocketLimits = {
+  maxConnectionsPerIp: 20,
+  maxEventsPerSecond: 20,
+};
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
@@ -26,7 +37,10 @@ function safeError(err: unknown): { code: string; message: string } {
  * Lifecycle mutations remain HTTP-authoritative. Socket commands are only
  * attach/resync/answer.
  */
-export function attachRoomSockets(io: Server, { prisma, runtime }: RoomSocketDeps): void {
+export function attachRoomSockets(io: Server, { prisma, runtime, limits }: RoomSocketDeps): void {
+  const limitsValue: RoomSocketLimits = { ...DEFAULT_LIMITS, ...limits };
+  const connectionsByIp = new Map<string, number>();
+
   io.use(async (socket, next) => {
     const auth = socket.handshake.auth as { sessionId?: unknown; gameToken?: unknown };
     if (
@@ -59,9 +73,18 @@ export function attachRoomSockets(io: Server, { prisma, runtime }: RoomSocketDep
       return;
     }
 
+    const ip = socket.handshake.address || 'unknown';
+    const current = connectionsByIp.get(ip) ?? 0;
+    if (current >= limitsValue.maxConnectionsPerIp) {
+      next(new Error('ROOM_CONNECTION_LIMIT'));
+      return;
+    }
+    connectionsByIp.set(ip, current + 1);
+
     socket.data.roomSessionId = auth.sessionId;
     socket.data.roomActorId = membership.actorId;
     socket.data.roomTokenHash = tokenHash;
+    socket.data.roomIp = ip;
     next();
   });
 
@@ -69,6 +92,18 @@ export function attachRoomSockets(io: Server, { prisma, runtime }: RoomSocketDep
     const sessionId = socket.data.roomSessionId as string;
     const actorId = socket.data.roomActorId as string;
     const tokenHash = socket.data.roomTokenHash as string;
+    const ip = socket.data.roomIp as string | undefined;
+    let eventWindowStart = Date.now();
+    let eventCount = 0;
+    const allowEvent = (): boolean => {
+      const now = Date.now();
+      if (now - eventWindowStart >= 1_000) {
+        eventWindowStart = now;
+        eventCount = 0;
+      }
+      eventCount += 1;
+      return eventCount <= limitsValue.maxEventsPerSecond;
+    };
 
     void runtime.attach(sessionId, tokenHash, socket).catch((err: unknown) => {
       socket.emit('room:error', safeError(err));
@@ -77,6 +112,12 @@ export function attachRoomSockets(io: Server, { prisma, runtime }: RoomSocketDep
 
     socket.on('room:answer', async (payload: unknown, ack?: unknown) => {
       const respond = typeof ack === 'function' ? ack : undefined;
+      if (!allowEvent()) {
+        const error = { code: 'RATE_LIMITED', message: 'Too many room commands.' };
+        socket.emit('room:error', error);
+        respond?.({ ok: false, error });
+        return;
+      }
       try {
         const body = socketAnswerSchema.parse(payload);
         const accepted = await runtime.answer(sessionId, actorId, body);
@@ -91,6 +132,12 @@ export function attachRoomSockets(io: Server, { prisma, runtime }: RoomSocketDep
 
     socket.on('room:resync', (ack?: unknown) => {
       const respond = typeof ack === 'function' ? ack : undefined;
+      if (!allowEvent()) {
+        const error = { code: 'RATE_LIMITED', message: 'Too many room commands.' };
+        socket.emit('room:error', error);
+        respond?.({ ok: false, error });
+        return;
+      }
       try {
         const state = runtime.stateFor(sessionId, actorId);
         if (!state) {
@@ -105,6 +152,11 @@ export function attachRoomSockets(io: Server, { prisma, runtime }: RoomSocketDep
     });
 
     socket.on('disconnect', () => {
+      if (ip) {
+        const remaining = (connectionsByIp.get(ip) ?? 1) - 1;
+        if (remaining <= 0) connectionsByIp.delete(ip);
+        else connectionsByIp.set(ip, remaining);
+      }
       runtime.detach(socket);
     });
   });
