@@ -6,7 +6,7 @@ PostgreSQL. This is a standalone repository: it does **not** contain or import t
 Next.js frontend.
 
 - Framework: Express 4, TypeScript, Zod validation, Helmet, CORS allowlist, rate limiting, pino logging.
-- Data: Supabase PostgreSQL via Prisma (four tables). Local development uses Docker PostgreSQL 16.
+- Data: Supabase PostgreSQL via Prisma (catalog + four gameplay tables). Local development uses Docker PostgreSQL 16.
 - Accounts: Supabase Auth (creator identity). Images: Supabase Storage in a later pass.
 - Hosting: Express on Render (one persistent instance; `PORT` from the environment).
 - Runtime: single-process, in-memory session runtime with a per-session command queue. No Redis.
@@ -92,7 +92,11 @@ playset without `--force`**. Provider calls never run inside answer processing.
 | `BUILD_TIME` | no | — | Optional ISO-8601 build timestamp exposed by `GET /version`. |
 | `SUPABASE_URL` | creator routes | — | Supabase project URL (public). |
 | `SUPABASE_ANON_KEY` | creator routes | — | Supabase public anon/publishable key. Never the service role key. |
-| `TMDB_API_KEY` | live import only | — | Required by `npm run import:providers`. |
+| `TMDB_API_KEY` | live import only | — | Required by `npm run import:providers` and for TMDB categories to report `SUPPORTED`. |
+| `RAWG_API_KEY` | no | — | Reserved for the game release-date adapter; without it the category is not supported. |
+| `YOUTUBE_API_KEY` | no | — | Reserved for the YouTube subscriber adapter. |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | no | — | Reserved for the Twitch follower adapter. |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Reserved for Spotify album adapters. |
 
 Environment is validated with Zod at startup; errors are redacted and never echo
 secret values. Credentials are never written to git or logs.
@@ -116,8 +120,9 @@ secret values. Credentials are never written to git or logs.
 
 ## Database schema
 
-One committed migration (`prisma/migrations`) creates exactly four tables:
+Committed migrations (`prisma/migrations`) create the catalog plus four gameplay tables:
 
+- `categories` — 11 stable catalog IDs, domain/value kind, metric name/unit, provider key/metric/URL, provenance, optional logical `playsetId` (**no foreign key**), refresh status/freshness, sort order. Availability is computed, not stored.
 - `playsets` — id, `creatorId` (nullable scalar, null for system sets; **no foreign key** — owner values are Supabase user ids stored as text), title, description, metricName, metricUnit, visibility (`PUBLIC|UNLISTED|PRIVATE`), status (`DRAFT|PUBLISHED|ARCHIVED`), revision, timestamps; indexes on `(visibility, status)` and `(creatorId)` (the owner index backs `GET /me/playsets`).
 - `playset_items` — id, playsetId FK, name, numeric `value`, `displayValue`, optional `imageUrl`, `sourceLabel`, optional `sourceYear`, `sortOrder`; index on `playsetId`.
 - `game_sessions` — id, playsetId FK, mode, kind (`SOLO|ROOM`), status, rulesVersion, immutable `snapshot` JSON, hostActorId, hostTokenHash, credentialExpiresAt, optional unique roomCode, `settings` JSON, timestamps, finishedAt; indexes on `playsetId` and `status`.
@@ -132,6 +137,8 @@ No profiles, answers, rounds, rankings or guest-account tables.
 | GET | `/health` | none | Process health. |
 | GET | `/ready` | none | Bounded `SELECT 1`; `503` when the DB is unavailable. No secrets. |
 | GET | `/version` | none | Safe build identity: service, version, commit, build time, Node version, environment. No auth, `Cache-Control: no-store`. |
+| GET | `/categories` | none | All 11 backend-owned categories with provider, provenance, freshness and computed availability. |
+| GET | `/categories/:id` | none | Category metadata plus up to 5 safe preview items (no numeric values). |
 | GET | `/playsets` | none | Published, public playset metadata, paginated (max page size 50). |
 | GET | `/playsets/:id` | none | Safe metadata + previews (no numeric answer values). |
 | POST | `/sessions` | rate-limited | Guest solo create `{playsetId, mode}` → `{sessionId, gameToken, state}`. |
@@ -190,6 +197,26 @@ verified `creatorId` (plus an IPv6-safe IP component).
   SHA.
 - The endpoint never reads or serializes database URLs, Supabase/provider keys,
   tokens, or an environment dump.
+
+## Category catalog
+
+`GET /api/v1/categories` is the backend-owned menu of 11 stable category IDs:
+movie rating/date/gross, game rating/player count/date, YouTube subscribers,
+Twitch followers, and music album count/monthly listeners/release date.
+Definitions live in `src/catalog/definitions.ts`; refresh freshness/status lives
+in the `categories` table.
+
+- `SUPPORTED` — playable real content, adapter and provider credentials present,
+  and the last refresh did not fail.
+- `DEGRADED` — playable, but only synthetic content, cached content without
+  provider credentials, or content whose last refresh failed.
+- `UNAVAILABLE` — no adapter, no usable published content, or a category whose
+  public provider API does not expose the metric (music monthly listeners).
+
+Current adapters cover TMDB (rating/date/revenue) and SteamSpy (rating/player
+count). The rest are explicit `UNAVAILABLE` until their adapters are added; a
+missing provider key never breaks the API. Catalog reads never call a provider,
+and public previews never include numeric values.
 
 ## Providers
 

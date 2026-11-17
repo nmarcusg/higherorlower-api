@@ -1,6 +1,7 @@
 // Higher or Lower backend schema.
-// Exactly four tables: playsets, playset_items, game_sessions, game_results.
-// No profiles, answers, rounds, rankings or guest-account tables in this pass.
+// Five tables: categories (catalog metadata), playsets, playset_items,
+// game_sessions, game_results. No profiles, answers, rounds, rankings or
+// guest-account tables in this pass.
 
 generator client {
   provider = "prisma-client-js"
@@ -51,6 +52,56 @@ enum GameResultStatus {
   ACTIVE
   FINALIZED
   ABANDONED
+}
+
+enum CategoryDomain {
+  MOVIE_SERIES
+  GAMING
+  SOCIAL_MEDIA
+  MUSIC
+}
+
+enum CategoryValueKind {
+  RATING
+  COUNT
+  CURRENCY
+  CHRONOLOGY
+}
+
+enum CatalogRefreshStatus {
+  NEVER
+  SUCCEEDED
+  FAILED
+}
+
+/// Backend-owned category metadata.
+///
+/// `playsetId` is a logical link with no foreign key, matching the existing
+/// `playsets.creatorId` approach. This lets a category be seeded before its
+/// system playset is imported, and keeps the catalog independent of custom
+/// creator content.
+model Category {
+  id                String               @id
+  title             String
+  description       String
+  domain            CategoryDomain
+  valueKind         CategoryValueKind
+  metricName        String
+  metricUnit        String
+  providerKey       String
+  providerMetric    String
+  providerUrl       String?
+  provenanceLabel   String
+  playsetId         String?              @unique
+  lastRefreshedAt   DateTime?
+  lastRefreshStatus CatalogRefreshStatus @default(NEVER)
+  lastRefreshError  String?
+  sortOrder         Int                  @default(0)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@index([sortOrder])
+  @@map("categories")
 }
 
 model Playset {

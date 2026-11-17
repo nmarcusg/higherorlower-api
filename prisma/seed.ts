@@ -2,6 +2,7 @@ import '../src/bootstrap-env';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PrismaClient, type PlaysetStatus, type PlaysetVisibility } from '@prisma/client';
+import { seedCatalogDefinitions } from '../src/catalog/service';
 import { isValidItemValue } from '../src/playsets/imports';
 
 /**
@@ -50,7 +51,7 @@ export function loadFixtures(): FixtureFile {
 
 export async function seedSyntheticFixtures(
   prisma: PrismaClient,
-): Promise<{ playsets: number; items: number }> {
+): Promise<{ playsets: number; items: number; categories: number }> {
   const data = loadFixtures();
   let items = 0;
 
@@ -103,7 +104,8 @@ export async function seedSyntheticFixtures(
     }
   }
 
-  return { playsets: data.playsets.length, items };
+  const categories = await seedCatalogDefinitions(prisma);
+  return { playsets: data.playsets.length, items, categories };
 }
 
 async function main(): Promise<void> {
@@ -111,7 +113,7 @@ async function main(): Promise<void> {
   try {
     const result = await seedSyntheticFixtures(prisma);
     process.stdout.write(
-      `Seeded ${result.playsets} synthetic playsets (${result.items} items).\n`,
+      `Seeded ${result.playsets} synthetic playsets (${result.items} items) and ${result.categories} catalog categories.\n`,
     );
   } finally {
     await prisma.$disconnect();

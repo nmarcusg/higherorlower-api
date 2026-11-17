@@ -37,7 +37,7 @@ const CHECK_ONLY = flags.has('--check');
 const AUTH_ONLY = flags.has('--auth-only');
 const ALLOW_MIGRATE = flags.has('--migrate');
 
-const APP_TABLES = ['playsets', 'playset_items', 'game_sessions', 'game_results'];
+const APP_TABLES = ['categories', 'playsets', 'playset_items', 'game_sessions', 'game_results'];
 
 function log(msg) {
   process.stdout.write(`[cloud-verify] ${msg}\n`);
@@ -171,14 +171,14 @@ async function inspect() {
       `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind = 'r'
-          AND c.relname IN ('playsets','playset_items','game_sessions','game_results')
+          AND c.relname IN ('categories','playsets','playset_items','game_sessions','game_results')
         ORDER BY c.relname`,
     );
     const grants = await q(
       `SELECT table_name, grantee, privilege_type
          FROM information_schema.role_table_grants
         WHERE table_schema = 'public'
-          AND table_name IN ('playsets','playset_items','game_sessions','game_results')
+          AND table_name IN ('categories','playsets','playset_items','game_sessions','game_results')
         ORDER BY table_name, grantee, privilege_type`,
     );
     return { present, tables: tables.map((t) => t.tablename), applied, rls, grants };

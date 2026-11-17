@@ -50,6 +50,7 @@ const testEnv: Env = {
   supabase: {},
   trustProxy: 0,
   tmdbApiKey: undefined,
+  providerKeys: {},
 };
 
 interface ItemInput {

@@ -8,6 +8,7 @@ import type { Env } from './env';
 import { ApiError, errorHandler, notFoundHandler } from './middleware/error-handler';
 import { globalRateLimit } from './middleware/rate-limit';
 import type { CreatorVerifier } from './middleware/creator-auth';
+import { createCatalogRouter } from './catalog/routes';
 import { createPlaysetsRouter } from './playsets/routes';
 import { createCreatorPlaysetsRouter } from './playsets/creator-routes';
 import { createGamesRouter } from './games/routes';
@@ -127,6 +128,7 @@ export function createApp({ env, prisma, runtime, verifyCreator }: AppDeps): Exp
     res.json(buildInfo(env.nodeEnv));
   });
 
+  app.use('/api/v1/categories', createCatalogRouter({ prisma, env }));
   app.use('/api/v1/playsets', createPlaysetsRouter(prisma));
   app.use('/api/v1', createGamesRouter({ prisma, runtime, env }));
 

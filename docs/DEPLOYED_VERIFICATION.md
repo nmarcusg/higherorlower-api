@@ -45,6 +45,7 @@ printed, and every session it creates is deleted at the end.
   free-instance spin-up is reported, not treated as an immediate failure.
 - `GET /version` returns safe build identity. When `--expect-commit` is supplied,
   the reported commit must match it; this is how a deploy is proven live.
+- `GET /categories` returns the 11 backend-owned catalog categories.
 - `GET /playsets` (expects staging content).
 - **Classic:** hidden-answer omission in the payload; correct answer (+1); reveal
   timing ≈ 1500 ms; duplicate `requestId` retry is cached (no double score);

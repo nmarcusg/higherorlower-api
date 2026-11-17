@@ -39,7 +39,7 @@ const TEST_PASSWORD = process.env.CLOUD_TEST_PASSWORD;
  */
 const SERVICE_ROLE_KEY = process.env.CLOUD_SERVICE_ROLE_KEY;
 
-const APP_TABLES = ['playsets', 'playset_items', 'game_sessions', 'game_results'];
+const APP_TABLES = ['categories', 'playsets', 'playset_items', 'game_sessions', 'game_results'];
 const MARKER = `cloud-verify-${randomUUID()}`;
 
 /** The hosted pooler can be intermittently unreachable; retry transient connection failures. */
@@ -75,6 +75,7 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
     supabase: { url: SUPABASE_URL, anonKey: ANON_KEY },
     trustProxy: 0,
     tmdbApiKey: undefined,
+    providerKeys: {},
   };
 
   function buildCreatorApp(): Express {
@@ -139,7 +140,7 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
     await prisma?.$disconnect();
   }, 30_000);
 
-  it.skipIf(AUTH_ONLY)('has the four application tables and the committed migration history', async () => {
+  it.skipIf(AUTH_ONLY)('has the application tables and the committed migration history', async () => {
     const tables = (
       await withDbRetry(() =>
         prisma.$queryRawUnsafe<Array<{ tablename: string }>>(
@@ -177,7 +178,7 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
         `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
           WHERE n.nspname='public' AND c.relkind='r'
-            AND c.relname IN ('playsets','playset_items','game_sessions','game_results')`,
+            AND c.relname IN ('categories','playsets','playset_items','game_sessions','game_results')`,
       ),
     );
 
@@ -193,7 +194,7 @@ describe.skipIf(!ENABLED)('hosted Supabase verification', () => {
 
     const grants = await prisma.$queryRawUnsafe<Array<{ table_name: string; grantee: string }>>(
       `SELECT table_name, grantee FROM information_schema.role_table_grants
-        WHERE table_schema='public' AND table_name IN ('playsets','playset_items','game_sessions','game_results')`,
+        WHERE table_schema='public' AND table_name IN ('categories','playsets','playset_items','game_sessions','game_results')`,
     );
     expect(grants.length).toBeGreaterThan(0);
   });

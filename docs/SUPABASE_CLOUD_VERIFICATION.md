@@ -54,11 +54,12 @@ stops and reports the conflict before changing anything.
    to the same project ref (direct `db.<ref>.supabase.co`, or pooler
    `postgres.<ref>@…pooler.supabase.com`).
 2. **Auth reachable**: `GET /auth/v1/settings` responds with the publishable key.
-3. **Schema**: the four application tables exist and `_prisma_migrations` contains
-   the committed migrations.
-4. **RLS / grants**: reports `relrowsecurity` for the four tables and the
+3. **Schema**: the application tables (`categories`, `playsets`, `playset_items`,
+   `game_sessions`, `game_results`) exist and `_prisma_migrations` contains the
+   committed migrations.
+4. **RLS / grants**: reports `relrowsecurity` for those tables and the
    `role_table_grants` rows. **Do not assume either way — check.** On this project
-   the read-only check found **RLS enabled on all four tables**
+   the read-only check found **RLS enabled on all application tables**
    (`relrowsecurity=true`, not forced), because the project enables RLS on new
    tables. Prisma connects as the table owner and is unaffected; with the Data API
    disabled this is fine. If the Data API is enabled later, verify/add RLS

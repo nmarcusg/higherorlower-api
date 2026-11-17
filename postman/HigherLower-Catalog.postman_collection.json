@@ -1,0 +1,100 @@
+{
+  "info": {
+    "name": "Higher or Lower — Category Catalog",
+    "description": "Public backend-owned category catalog.\n\nSet baseUrl (collection variable or the local/Render environment). No authentication is required. Previews never include numeric comparison values.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000",
+      "type": "string"
+    },
+    {
+      "key": "categoryId",
+      "value": "movie-rating",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. List all categories",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/categories",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "categories"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('11 categories', () => pm.expect(body.total).to.eql(11));",
+              "pm.test('catalog array', () => pm.expect(body.categories).to.be.an('array').with.lengthOf(11));",
+              "pm.test('no numeric value fields', () => pm.expect(JSON.stringify(body)).to.not.include('\"value\"'));"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Category detail (safe preview)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/categories/{{categoryId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "categories", "{{categoryId}}"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('has availability', () => pm.expect(body.availability).to.be.oneOf(['SUPPORTED','DEGRADED','UNAVAILABLE']));",
+              "pm.test('preview is safe', () => pm.expect(JSON.stringify(body.preview)).to.not.include('\"value\"'));"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Permanently unavailable category",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/api/v1/categories/music-monthly-listeners",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "v1", "categories", "music-monthly-listeners"]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('status 200', () => pm.response.to.have.status(200));",
+              "const body = pm.response.json();",
+              "pm.test('unavailable', () => pm.expect(body.availability).to.eql('UNAVAILABLE'));",
+              "pm.test('not playable', () => pm.expect(body.playable).to.eql(false));"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -38,6 +38,7 @@ const testEnv: Env = {
   supabase: {},
   trustProxy: 0,
   tmdbApiKey: undefined,
+  providerKeys: {},
 };
 
 interface CreateResponse {
@@ -365,11 +366,11 @@ describe.skipIf(!hasDb)('HTTP API against PostgreSQL', () => {
     flakyRuntime.stop();
   });
 
-  it('seeds the four synthetic playsets idempotently', async () => {
+  it('seeds the synthetic playsets and category catalog idempotently', async () => {
     const first = await seedSyntheticFixtures(prisma);
     const second = await seedSyntheticFixtures(prisma);
-    expect(first).toEqual({ playsets: 4, items: 64 });
-    expect(second).toEqual({ playsets: 4, items: 64 });
+    expect(first).toEqual({ playsets: 4, items: 64, categories: 11 });
+    expect(second).toEqual({ playsets: 4, items: 64, categories: 11 });
 
     const playsets = await prisma.playset.count();
     const items = await prisma.playsetItem.count();

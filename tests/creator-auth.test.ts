@@ -20,6 +20,7 @@ const baseEnv: Env = {
   supabase: {},
   trustProxy: 0,
   tmdbApiKey: undefined,
+  providerKeys: {},
 };
 
 /** A syntactically valid compact JWS (not a real Supabase token). */

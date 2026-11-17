@@ -62,6 +62,7 @@ describe.skipIf(!ENABLED)('local Supabase integration', () => {
     supabase: { url: SUPABASE_URL, anonKey: ANON_KEY },
     trustProxy: 0,
     tmdbApiKey: undefined,
+    providerKeys: {},
   };
 
   function listen(app: Express): Promise<{ server: Server; baseUrl: string }> {

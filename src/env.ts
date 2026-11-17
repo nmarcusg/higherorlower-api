@@ -34,8 +34,14 @@ const EnvSchema = z.object({
   // Trusted proxy hops in front of the app (Render = 1). 0 disables trust proxy,
   // which is correct for local development.
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
-  // Live provider import only; fixtures never need this.
+  // Live provider import only; fixtures never need these.
   TMDB_API_KEY: z.string().optional(),
+  RAWG_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  YOUTUBE_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  TWITCH_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  TWITCH_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
+  SPOTIFY_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
+  SPOTIFY_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
 });
 
 export type Env = {
@@ -58,6 +64,14 @@ export type Env = {
   };
   trustProxy: number;
   tmdbApiKey?: string;
+  providerKeys: {
+    rawg?: string;
+    youtube?: string;
+    twitchClientId?: string;
+    twitchClientSecret?: string;
+    spotifyClientId?: string;
+    spotifyClientSecret?: string;
+  };
 };
 
 function formatEnvError(error: z.ZodError): string {
@@ -98,5 +112,13 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     },
     trustProxy: e.TRUST_PROXY,
     tmdbApiKey: e.TMDB_API_KEY || undefined,
+    providerKeys: {
+      rawg: e.RAWG_API_KEY,
+      youtube: e.YOUTUBE_API_KEY,
+      twitchClientId: e.TWITCH_CLIENT_ID,
+      twitchClientSecret: e.TWITCH_CLIENT_SECRET,
+      spotifyClientId: e.SPOTIFY_CLIENT_ID,
+      spotifyClientSecret: e.SPOTIFY_CLIENT_SECRET,
+    },
   };
 }

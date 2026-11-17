@@ -196,14 +196,21 @@ async function main() {
     ? ok('GET /version', `${build.version} (${build.commitShort ?? 'unknown'})`)
     : bad('GET /version', buildProblems.join('; '));
 
-  // 3. Staging content.
+  // 3. Category catalog.
+  const categories = await request('/api/v1/categories');
+  categories.status === 200 && categories.json?.total === 11 &&
+  Array.isArray(categories.json?.categories) && categories.json.categories.length === 11
+    ? ok('GET /categories', '11 categories')
+    : bad('GET /categories', `HTTP ${categories.status} total=${categories.json?.total}`);
+
+  // 4. Staging content.
   const playsets = await request('/api/v1/playsets?limit=10');
   const list = playsets.json?.playsets ?? [];
   if (list.length >= 1) ok('GET /playsets', `${playsets.json.total} playset(s)`);
   else return bad('GET /playsets', 'no playable content (seed staging first)');
   const playsetId = list[0].id;
 
-  // 4. Classic flow.
+  // 5. Classic flow.
   process.stdout.write('\n[Classic]\n');
   const classic = await createSession(playsetId, 'CLASSIC');
   let state = classic.state;
@@ -275,13 +282,13 @@ async function main() {
       : bad('Classic results finalized', `status=${results?.status}`);
   }
 
-  // 5. Credential rejection.
+  // 6. Credential rejection.
   const noAuth = await request(`/api/v1/sessions/${classic.sessionId}`);
   noAuth.status === 401 ? ok('Missing token rejected', 'HTTP 401') : bad('Missing token rejected', `HTTP ${noAuth.status}`);
   const wrongAuth = await request(`/api/v1/sessions/${classic.sessionId}`, { token: 'a'.repeat(64) });
   wrongAuth.status === 403 ? ok('Foreign token rejected', 'HTTP 403') : bad('Foreign token rejected', `HTTP ${wrongAuth.status}`);
 
-  // 6. Time Attack flow.
+  // 7. Time Attack flow.
   process.stdout.write('\n[Time Attack]\n');
   const ta = await createSession(playsetId, 'TIME_ATTACK');
   state = ta.state;
@@ -325,7 +332,7 @@ async function main() {
       : bad('TA expiry ends the run', 'still running after 16 wrong answers');
   }
 
-  // 7. Explicit end + results.
+  // 8. Explicit end + results.
   const endS = await createSession(playsetId, 'CLASSIC');
   const ended = await request(`/api/v1/sessions/${endS.sessionId}/end`, { method: 'POST', token: endS.gameToken });
   ended.status === 200 && ended.json?.status === 'FINISHED'
@@ -342,7 +349,7 @@ async function main() {
     ? ok('Ended session results finalized')
     : bad('Ended session results finalized', `status=${endResults?.status}`);
 
-  // 8. CORS (bounded) and rate-limit headers.
+  // 9. CORS (bounded) and rate-limit headers.
   process.stdout.write('\n[Edge]\n');
   const cors = await request('/api/v1/health', { headers: { origin: 'https://not-allowed.example' } });
   cors.status === 403

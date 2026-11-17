@@ -11,6 +11,10 @@ servers:
 
 tags:
   - name: System
+  - name: Catalog
+    description: >-
+      Backend-owned category metadata, provider mappings, provenance, freshness
+      and availability. Public previews never include numeric comparison values.
   - name: Playsets
   - name: Sessions
   - name: Creator
@@ -84,6 +88,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/BuildInfo'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /categories:
+    get:
+      tags: [Catalog]
+      summary: List all 11 backend-owned categories.
+      description: >-
+        Fixed catalog (no pagination). Availability is computed from the
+        category definition, linked published content, provider credentials and
+        the persisted refresh status. Numeric comparison values are never
+        exposed.
+      responses:
+        '200':
+          description: All category summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryPage'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /categories/{id}:
+    get:
+      tags: [Catalog]
+      summary: Category metadata plus safe preview items.
+      parameters:
+        - $ref: '#/components/parameters/CategoryId'
+      responses:
+        '200':
+          description: Category detail. Preview items never contain numeric values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryDetail'
+        '404':
+          $ref: '#/components/responses/Error'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -554,6 +595,13 @@ components:
         type: string
         pattern: '^[A-Za-z0-9][A-Za-z0-9_-]*$'
         maxLength: 64
+    CategoryId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
     SessionId:
       name: id
       in: path
@@ -592,6 +640,128 @@ components:
             $ref: '#/components/schemas/Error'
 
   schemas:
+    CategoryDomain:
+      type: string
+      enum: [MOVIE_SERIES, GAMING, SOCIAL_MEDIA, MUSIC]
+
+    CategoryValueKind:
+      type: string
+      enum: [RATING, COUNT, CURRENCY, CHRONOLOGY]
+
+    CategoryAvailability:
+      type: string
+      enum: [SUPPORTED, DEGRADED, UNAVAILABLE]
+
+    CatalogRefreshStatus:
+      type: string
+      enum: [NEVER, SUCCEEDED, FAILED]
+
+    CategoryPreviewItem:
+      type: object
+      description: Safe preview only; numeric comparison values are never exposed.
+      required: [id, name, imageUrl, sourceLabel, sourceYear]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        imageUrl:
+          type: [string, 'null']
+        sourceLabel:
+          type: string
+        sourceYear:
+          type: [integer, 'null']
+
+    CategorySummary:
+      type: object
+      required:
+        [id, title, description, domain, valueKind, metric, provider, provenance,
+         availability, unavailableReason, freshness, playable, playsetId,
+         itemCount, synthetic]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        description:
+          type: string
+        domain:
+          $ref: '#/components/schemas/CategoryDomain'
+        valueKind:
+          $ref: '#/components/schemas/CategoryValueKind'
+        metric:
+          type: object
+          required: [name, unit]
+          properties:
+            name:
+              type: string
+            unit:
+              type: string
+        provider:
+          type: object
+          required: [key, metric, url]
+          properties:
+            key:
+              type: string
+              enum: [TMDB, STEAMSPY, RAWG, YOUTUBE, TWITCH, SPOTIFY, NONE]
+            metric:
+              type: string
+            url:
+              type: [string, 'null']
+        provenance:
+          type: object
+          required: [label, sourceUrl]
+          properties:
+            label:
+              type: string
+            sourceUrl:
+              type: [string, 'null']
+        availability:
+          $ref: '#/components/schemas/CategoryAvailability'
+        unavailableReason:
+          type: [string, 'null']
+        freshness:
+          type: object
+          required: [lastRefreshedAt, lastRefreshStatus]
+          properties:
+            lastRefreshedAt:
+              type: [string, 'null']
+              format: date-time
+            lastRefreshStatus:
+              $ref: '#/components/schemas/CatalogRefreshStatus'
+        playable:
+          type: boolean
+        playsetId:
+          type: [string, 'null']
+        itemCount:
+          type: integer
+        synthetic:
+          type: boolean
+
+    CategoryDetail:
+      allOf:
+        - $ref: '#/components/schemas/CategorySummary'
+        - type: object
+          required: [preview]
+          properties:
+            preview:
+              type: array
+              maxItems: 5
+              items:
+                $ref: '#/components/schemas/CategoryPreviewItem'
+
+    CategoryPage:
+      type: object
+      required: [total, categories]
+      properties:
+        total:
+          type: integer
+          const: 11
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/CategorySummary'
+
     GameMode:
       type: string
       enum: [CLASSIC, TIME_ATTACK]

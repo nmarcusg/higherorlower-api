@@ -78,6 +78,7 @@ describe('GET /api/v1/version', () => {
     supabase: {},
     trustProxy: 0,
     tmdbApiKey: undefined,
+    providerKeys: {},
   };
 
   let runtime: GameRuntime;
