@@ -13,6 +13,7 @@ import { createPlaysetsRouter } from './playsets/routes';
 import { createCreatorPlaysetsRouter } from './playsets/creator-routes';
 import { createGamesRouter } from './games/routes';
 import { createRoomsRouter } from './rooms/routes';
+import type { RoomRuntime } from './rooms/runtime';
 import type { GameRuntime } from './games/runtime';
 import { buildInfo } from './build-info';
 
@@ -20,6 +21,8 @@ export interface AppDeps {
   env: Env;
   prisma: PrismaClient;
   runtime: GameRuntime;
+  /** Live room engine; optional so HTTP-only tests/uses keep working. */
+  roomRuntime?: RoomRuntime;
   /** Injection seam for owner-scoped creator routes (tests); defaults to Supabase. */
   verifyCreator?: CreatorVerifier;
 }
@@ -66,7 +69,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
-export function createApp({ env, prisma, runtime, verifyCreator }: AppDeps): Express {
+export function createApp({ env, prisma, runtime, roomRuntime, verifyCreator }: AppDeps): Express {
   const app = express();
   const logger = pino({
     level: env.logLevel,
@@ -131,7 +134,7 @@ export function createApp({ env, prisma, runtime, verifyCreator }: AppDeps): Exp
 
   app.use('/api/v1/categories', createCatalogRouter({ prisma, env }));
   app.use('/api/v1/playsets', createPlaysetsRouter(prisma));
-  app.use('/api/v1/rooms', createRoomsRouter({ prisma, env }));
+  app.use('/api/v1/rooms', createRoomsRouter({ prisma, env, roomRuntime }));
   app.use('/api/v1', createGamesRouter({ prisma, runtime, env }));
 
   app.use(notFoundHandler);

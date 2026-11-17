@@ -1,0 +1,354 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { PrismaClient } from '@prisma/client';
+import { PrismaClient as Client } from '@prisma/client';
+import { Server as SocketServer } from 'socket.io';
+import { io as ioClient, type Socket as ClientSocket } from 'socket.io-client';
+import { createApp } from '../src/app';
+import type { Env } from '../src/env';
+import { GameRuntime } from '../src/games/runtime';
+import { createPrismaFinalizer } from '../src/games/service';
+import { seedSyntheticFixtures } from '../prisma/seed';
+import { createRoomFinalizer, RoomRuntime } from '../src/rooms/runtime';
+import { attachRoomSockets } from '../src/rooms/socket';
+
+const hasDb = Boolean(process.env.DATABASE_URL);
+
+const testEnv: Env = {
+  nodeEnv: 'test',
+  port: 0,
+  databaseUrl: process.env.DATABASE_URL ?? '',
+  frontendOrigins: [],
+  gameTokenTtlDays: 7,
+  rateLimit: {
+    windowMs: 60_000,
+    max: 100_000,
+    sessionMax: 100_000,
+    answerMax: 100_000,
+    readMax: 100_000,
+  },
+  logLevel: 'fatal',
+  supabase: {},
+  trustProxy: 0,
+  tmdbApiKey: undefined,
+  providerKeys: {},
+};
+
+interface RoomState {
+  sessionId: string;
+  roomCode: string;
+  status: string;
+  you: { actorId: string; nickname: string };
+}
+
+interface RoomCredential {
+  sessionId: string;
+  roomCode: string;
+  gameToken: string;
+  state: RoomState;
+}
+
+interface EngineState {
+  sessionId: string;
+  status: string;
+  phase: string;
+  roundNumber: number;
+  totalRounds: number;
+  stateVersion: number;
+  serverNow: number;
+  question: {
+    id: string;
+    left: { id: string; name: string; displayValue: string };
+    right: { id: string; name: string; displayValue?: string; value?: number };
+    closesAt: number;
+    correctChoice?: 'HIGHER' | 'LOWER';
+  } | null;
+  you: { actorId: string; nickname: string; submitted: boolean };
+  standings: Array<{ actorId: string; score: number }> | null;
+  roundResult: { correctChoice: 'HIGHER' | 'LOWER'; answers: unknown[] } | null;
+}
+
+function once<T>(socket: ClientSocket, event: string, timeoutMs = 5_000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off(event, handler);
+      reject(new Error(`timeout waiting for ${event}`));
+    }, timeoutMs);
+    const handler = (payload: T): void => {
+      clearTimeout(timer);
+      resolve(payload);
+    };
+    socket.once(event, handler);
+  });
+}
+
+function emitAck<T>(socket: ClientSocket, event: string, payload: unknown): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timeout waiting for ${event} ack`)), 5_000);
+    socket.emit(event, payload, (ack: T) => {
+      clearTimeout(timer);
+      resolve(ack);
+    });
+  });
+}
+
+function connect(baseUrl: string, sessionId: string, gameToken: string): ClientSocket {
+  return ioClient(baseUrl, {
+    auth: { sessionId, gameToken },
+    transports: ['websocket'],
+    reconnection: false,
+    forceNew: true,
+  });
+}
+
+describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
+  let prisma: PrismaClient;
+  let gameRuntime: GameRuntime;
+  let roomRuntime: RoomRuntime;
+  let server: Server;
+  let io: SocketServer;
+  let baseUrl: string;
+
+  const headers = { 'content-type': 'application/json' };
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}`, ...headers });
+
+  beforeAll(async () => {
+    prisma = new Client();
+    await prisma.gameResult.deleteMany({ where: { session: { kind: 'ROOM' } } });
+    await prisma.gameSession.deleteMany({ where: { kind: 'ROOM' } });
+    await seedSyntheticFixtures(prisma);
+
+    gameRuntime = new GameRuntime({
+      finalizer: { finalize: async () => undefined },
+      sweepIntervalMs: 100_000,
+    });
+    roomRuntime = new RoomRuntime({
+      prisma,
+      finalizer: createRoomFinalizer(prisma),
+      credentialTtlMs: 7 * 86_400_000,
+      sweepIntervalMs: 20,
+      random: () => 0.37,
+    });
+    const app = createApp({ env: testEnv, prisma, runtime: gameRuntime, roomRuntime });
+    server = createServer(app);
+    io = new SocketServer(server);
+    attachRoomSockets(io, { prisma, runtime: roomRuntime });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    roomRuntime.start();
+  }, 30_000);
+
+  afterAll(async () => {
+    roomRuntime?.stop();
+    io?.close();
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    gameRuntime?.stop();
+    await prisma.gameResult.deleteMany({ where: { session: { kind: 'ROOM' } } });
+    await prisma.gameSession.deleteMany({ where: { kind: 'ROOM' } });
+    await prisma.$disconnect();
+  });
+
+  async function post(path: string, body: unknown, token?: string): Promise<Response> {
+    return fetch(`${baseUrl}${path}`, {
+      method: 'POST',
+      headers: token ? bearer(token) : headers,
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function createAndJoin(): Promise<{
+    host: RoomCredential;
+    guest: RoomCredential;
+  }> {
+    const hostRes = await post('/api/v1/rooms', {
+      playsetId: 'system-movies',
+      nickname: 'Host',
+      mode: 'PVP_SPEED',
+    });
+    expect(hostRes.status).toBe(201);
+    const host = (await hostRes.json()) as RoomCredential;
+    const guestRes = await post('/api/v1/rooms/join', {
+      code: host.roomCode,
+      nickname: 'Guest',
+    });
+    expect(guestRes.status).toBe(200);
+    const guest = (await guestRes.json()) as RoomCredential;
+    return { host, guest };
+  }
+
+  async function shorten(roomId: string): Promise<void> {
+    const session = await prisma.gameSession.findUniqueOrThrow({ where: { id: roomId } });
+    await prisma.gameSession.update({
+      where: { id: roomId },
+      data: {
+        settings: {
+          ...(session.settings as Record<string, unknown>),
+          countdownMs: 800,
+          roundCount: 2,
+          roundDurationMs: 300,
+          revealDurationMs: 100,
+        },
+      },
+    });
+  }
+
+  async function start(host: RoomCredential): Promise<void> {
+    await shorten(host.sessionId);
+    const res = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as RoomState).status).toBe('RUNNING');
+  }
+
+  async function correctChoice(state: EngineState): Promise<'HIGHER' | 'LOWER'> {
+    const ids = [state.question!.left.id, state.question!.right.id];
+    const rows = await prisma.playsetItem.findMany({ where: { id: { in: ids } } });
+    const left = rows.find((row) => row.id === state.question!.left.id);
+    const right = rows.find((row) => row.id === state.question!.right.id);
+    if (!left || !right) throw new Error('missing items');
+    return Number(right.value) > Number(left.value) ? 'HIGHER' : 'LOWER';
+  }
+
+  it('runs shared rounds with private acceptance, synchronized reveal and saved results', async () => {
+    const { host, guest } = await createAndJoin();
+    await start(host);
+
+    const hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+    const guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+    try {
+      await Promise.all([
+        once<unknown>(hostSocket, 'room:attached'),
+        once<unknown>(guestSocket, 'room:attached'),
+      ]);
+
+      const [hostOpen, guestOpen] = await Promise.all([
+        once<EngineState>(hostSocket, 'round:opened'),
+        once<EngineState>(guestSocket, 'round:opened'),
+      ]);
+      expect(hostOpen.question?.id).toBe(guestOpen.question?.id);
+      expect(hostOpen.question?.closesAt).toBe(guestOpen.question?.closesAt);
+      expect(hostOpen.question?.right).not.toHaveProperty('value');
+      expect(hostOpen.standings).toBeNull();
+
+      const round1RevealHost = once<EngineState>(hostSocket, 'round:reveal');
+      const round1RevealGuest = once<EngineState>(guestSocket, 'round:reveal');
+      const round2OpenHost = once<EngineState>(hostSocket, 'round:opened');
+      const round2OpenGuest = once<EngineState>(guestSocket, 'round:opened');
+      const endedHost = once<{ status: string; standings: unknown[] }>(hostSocket, 'room:ended');
+      const endedGuest = once<{ status: string; standings: unknown[] }>(guestSocket, 'room:ended');
+
+      const hostChoice = await correctChoice(hostOpen);
+      const guestWrong = hostChoice === 'HIGHER' ? 'LOWER' : 'HIGHER';
+      const hostAck = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', {
+        questionId: hostOpen.question!.id,
+        choice: hostChoice,
+        requestId: 'h1',
+      });
+      expect(hostAck.ok).toBe(true);
+      expect(hostAck).not.toHaveProperty('correct');
+      expect(hostAck).not.toHaveProperty('points');
+      expect(hostAck.submitted).toBe(true);
+
+      const guestAck = await emitAck<Record<string, unknown>>(guestSocket, 'room:answer', {
+        questionId: guestOpen.question!.id,
+        choice: guestWrong,
+        requestId: 'g1',
+      });
+      expect(guestAck.ok).toBe(true);
+
+      const duplicate = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', {
+        questionId: hostOpen.question!.id,
+        choice: hostChoice,
+        requestId: 'h1',
+      });
+      expect(duplicate.ok).toBe(true);
+      expect(duplicate.stateVersion).toBe(hostAck.stateVersion);
+
+      const [revealHost, revealGuest] = await Promise.all([round1RevealHost, round1RevealGuest]);
+      expect(revealHost.question?.correctChoice).toBe(hostChoice);
+      expect(revealGuest.question?.correctChoice).toBe(hostChoice);
+      expect(revealHost.question?.right.value).toBe(revealGuest.question?.right.value);
+      expect(revealHost.standings?.[0]?.actorId).toBe(host.state.you.actorId);
+      expect(revealHost.roundResult?.answers).toHaveLength(2);
+      expect(revealGuest.you.submitted).toBe(true);
+
+      const [round2Host, round2Guest] = await Promise.all([round2OpenHost, round2OpenGuest]);
+      expect(round2Host.roundNumber).toBe(2);
+      expect(round2Host.question?.id).toBe(round2Guest.question?.id);
+      const hostChoice2 = await correctChoice(round2Host);
+      await emitAck(hostSocket, 'room:answer', {
+        questionId: round2Host.question!.id,
+        choice: hostChoice2,
+        requestId: 'h2',
+      });
+      await emitAck(guestSocket, 'room:answer', {
+        questionId: round2Guest.question!.id,
+        choice: hostChoice2 === 'HIGHER' ? 'LOWER' : 'HIGHER',
+        requestId: 'g2',
+      });
+
+      const [endedH, endedG] = await Promise.all([endedHost, endedGuest]);
+      expect(endedH.status).toBe('FINISHED');
+      expect(endedG.status).toBe('FINISHED');
+      expect(endedH.standings).toHaveLength(2);
+
+      const session = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: host.sessionId },
+        include: { results: true },
+      });
+      expect(session.status).toBe('FINISHED');
+      expect(session.finishedAt).not.toBeNull();
+      expect(session.results.every((result) => result.status === 'FINALIZED')).toBe(true);
+      const hostResult = session.results.find((result) => result.actorId === host.state.you.actorId);
+      const guestResult = session.results.find((result) => result.actorId === guest.state.you.actorId);
+      expect(hostResult?.score).toBeGreaterThan(guestResult?.score ?? -1);
+    } finally {
+      hostSocket.disconnect();
+      guestSocket.disconnect();
+    }
+  }, 20_000);
+
+  it('reattaches the same participant with the same token', async () => {
+    const { host, guest } = await createAndJoin();
+    await start(host);
+    const first = connect(baseUrl, guest.sessionId, guest.gameToken);
+    const attached = await once<{ state: EngineState }>(first, 'room:attached');
+    expect(attached.state.you.actorId).toBe(guest.state.you.actorId);
+    first.disconnect();
+
+    const second = connect(baseUrl, guest.sessionId, guest.gameToken);
+    try {
+      const reattached = await once<{ state: EngineState }>(second, 'room:attached');
+      expect(reattached.state.you.actorId).toBe(guest.state.you.actorId);
+      expect(reattached.state.you.nickname).toBe('Guest');
+      expect(
+        await prisma.gameResult.count({
+          where: { sessionId: guest.sessionId, status: 'ACTIVE' },
+        }),
+      ).toBe(2);
+    } finally {
+      second.disconnect();
+      await post(`/api/v1/rooms/${host.sessionId}/end`, {}, host.gameToken);
+    }
+  }, 20_000);
+
+  it('disconnects a kicked player from the live room', async () => {
+    const { host, guest } = await createAndJoin();
+    await start(host);
+    const guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+    try {
+      await once<unknown>(guestSocket, 'room:attached');
+      const removed = once<{ code: string }>(guestSocket, 'room:error');
+      const kicked = await post(
+        `/api/v1/rooms/${host.sessionId}/kick`,
+        { actorId: guest.state.you.actorId },
+        host.gameToken,
+      );
+      expect(kicked.status).toBe(200);
+      expect((await removed).code).toBe('REMOVED_FROM_ROOM');
+    } finally {
+      guestSocket.disconnect();
+      await post(`/api/v1/rooms/${host.sessionId}/end`, {}, host.gameToken);
+    }
+  }, 20_000);
+});

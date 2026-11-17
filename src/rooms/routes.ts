@@ -20,10 +20,12 @@ import {
   leaveRoom,
   startRoom,
 } from './service';
+import type { RoomRuntime } from './runtime';
 
 export interface RoomsRouterDeps {
   prisma: PrismaClient;
   env: Env;
+  roomRuntime?: RoomRuntime;
 }
 
 function tokenHashOf(res: { locals: Record<string, unknown> }): string {
@@ -35,7 +37,7 @@ function tokenHashOf(res: { locals: Record<string, unknown> }): string {
   return value;
 }
 
-export function createRoomsRouter({ prisma, env }: RoomsRouterDeps): Router {
+export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps): Router {
   const router = Router();
 
   router.post('/', sessionCreateRateLimit(env), async (req, res, next) => {
@@ -93,7 +95,22 @@ export function createRoomsRouter({ prisma, env }: RoomsRouterDeps): Router {
     async (req, res, next) => {
       try {
         const { id } = roomIdParamSchema.parse(req.params);
-        res.json(await startRoom(prisma, id, tokenHashOf(res)));
+        const tokenHash = tokenHashOf(res);
+        const state = await startRoom(prisma, id, tokenHash);
+        if (roomRuntime) {
+          try {
+            await roomRuntime.ensureRoom(id);
+          } catch {
+            // Do not leave the database RUNNING without a live engine.
+            try {
+              await endRoom(prisma, id, tokenHash);
+            } catch {
+              // The original start failure is the useful error.
+            }
+            throw ApiError.internal('Could not start the live room.');
+          }
+        }
+        res.json(state);
       } catch (err) {
         next(err);
       }
@@ -107,7 +124,10 @@ export function createRoomsRouter({ prisma, env }: RoomsRouterDeps): Router {
     async (req, res, next) => {
       try {
         const { id } = roomIdParamSchema.parse(req.params);
-        res.json(await leaveRoom(prisma, id, tokenHashOf(res)));
+        const result = await leaveRoom(prisma, id, tokenHashOf(res));
+        if (result.isHost) roomRuntime?.closeRoom(id, 'CANCELLED');
+        else roomRuntime?.disconnectActor(id, result.actorId);
+        res.json(result);
       } catch (err) {
         next(err);
       }
@@ -122,7 +142,9 @@ export function createRoomsRouter({ prisma, env }: RoomsRouterDeps): Router {
       try {
         const { id } = roomIdParamSchema.parse(req.params);
         const body = kickPlayerSchema.parse(req.body);
-        res.json(await kickPlayer(prisma, id, tokenHashOf(res), body.actorId));
+        const state = await kickPlayer(prisma, id, tokenHashOf(res), body.actorId);
+        roomRuntime?.disconnectActor(id, body.actorId);
+        res.json(state);
       } catch (err) {
         next(err);
       }
@@ -136,7 +158,9 @@ export function createRoomsRouter({ prisma, env }: RoomsRouterDeps): Router {
     async (req, res, next) => {
       try {
         const { id } = roomIdParamSchema.parse(req.params);
-        res.json(await endRoom(prisma, id, tokenHashOf(res)));
+        const state = await endRoom(prisma, id, tokenHashOf(res));
+        roomRuntime?.closeRoom(id, 'CANCELLED');
+        res.json(state);
       } catch (err) {
         next(err);
       }

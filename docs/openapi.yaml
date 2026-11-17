@@ -1007,7 +1007,7 @@ components:
 
     RoomStatus:
       type: string
-      enum: [LOBBY, RUNNING, CANCELLED, FINISHED]
+      enum: [LOBBY, RUNNING, FINALIZING, CANCELLED, FINISHED]
 
     RoomSettings:
       type: object

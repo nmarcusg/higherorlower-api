@@ -1,0 +1,503 @@
+import type { Prisma, PrismaClient } from '@prisma/client';
+import { getRoomState, readRoomSettings } from './service';
+import {
+  EngineError,
+  SpeedEngine,
+  type EngineChoice,
+  type EngineEvent,
+  type EngineItem,
+  type EnginePublicState,
+  type AnswerAck,
+} from './engine';
+
+export interface RoomSocket {
+  id: string;
+  emit: (event: string, payload: unknown) => unknown;
+  disconnect: (close?: boolean) => unknown;
+}
+
+export interface RoomStanding {
+  actorId: string;
+  nickname: string;
+  score: number;
+  eliminated: boolean;
+}
+
+export interface RoomFinalizePayload {
+  sessionId: string;
+  standings: RoomStanding[];
+  finishedAt: Date;
+  credentialExpiresAt: Date;
+}
+
+export interface RoomFinalizer {
+  finalize(payload: RoomFinalizePayload): Promise<void>;
+}
+
+export interface RoomRuntimeDeps {
+  prisma: PrismaClient;
+  finalizer: RoomFinalizer;
+  credentialTtlMs?: number;
+  sweepIntervalMs?: number;
+  now?: () => number;
+  random?: () => number;
+  questionIds?: () => string;
+  onFinalizeError?: (err: unknown) => void;
+}
+
+export interface ActiveRoom {
+  sessionId: string;
+  roomCode: string;
+  engine: SpeedEngine;
+  sockets: Map<string, RoomSocket>;
+  queue: Promise<void>;
+  finalizing: boolean;
+  finalized: boolean;
+}
+
+const DEFAULT_TTL_MS = 7 * 86_400_000;
+
+function snapshotItems(snapshot: Prisma.JsonValue): EngineItem[] {
+  const raw = (snapshot ?? {}) as { items?: unknown };
+  if (!Array.isArray(raw.items)) {
+    throw new EngineError(500, 'INVALID_SNAPSHOT', 'Room snapshot has no items.');
+  }
+  return raw.items.map((entry) => {
+    if (typeof entry !== 'object' || entry === null) {
+      throw new EngineError(500, 'INVALID_SNAPSHOT', 'Room snapshot contains an invalid item.');
+    }
+    const item = entry as Record<string, unknown>;
+    if (
+      typeof item.id !== 'string' ||
+      typeof item.name !== 'string' ||
+      typeof item.value !== 'number' ||
+      typeof item.displayValue !== 'string'
+    ) {
+      throw new EngineError(500, 'INVALID_SNAPSHOT', 'Room snapshot contains an invalid item.');
+    }
+    return {
+      id: item.id,
+      name: item.name,
+      value: item.value,
+      displayValue: item.displayValue,
+      imageUrl: typeof item.imageUrl === 'string' ? item.imageUrl : null,
+      sourceLabel: typeof item.sourceLabel === 'string' ? item.sourceLabel : undefined,
+      sourceYear: typeof item.sourceYear === 'number' ? item.sourceYear : null,
+    };
+  });
+}
+
+/**
+ * In-process live room runtime.
+ *
+ * Membership/lifecycle remain authoritative in PostgreSQL. This runtime only
+ * owns live rounds, sockets and the in-memory scoreboard. Every room command and
+ * timer tick is serialized through one Promise queue.
+ */
+export class RoomRuntime {
+  private readonly prisma: PrismaClient;
+  private readonly finalizer: RoomFinalizer;
+  private readonly credentialTtlMs: number;
+  private readonly sweepIntervalMs: number;
+  private readonly now: () => number;
+  private readonly random?: () => number;
+  private readonly questionIds?: () => string;
+  private readonly onFinalizeError?: (err: unknown) => void;
+  private readonly rooms = new Map<string, ActiveRoom>();
+  private readonly lobbySockets = new Map<string, Map<string, RoomSocket>>();
+  private readonly socketOwner = new WeakMap<RoomSocket, { sessionId: string; actorId: string }>();
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(deps: RoomRuntimeDeps) {
+    this.prisma = deps.prisma;
+    this.finalizer = deps.finalizer;
+    this.credentialTtlMs = deps.credentialTtlMs ?? DEFAULT_TTL_MS;
+    this.sweepIntervalMs = deps.sweepIntervalMs ?? 100;
+    this.now = deps.now ?? Date.now;
+    this.random = deps.random;
+    this.questionIds = deps.questionIds;
+    this.onFinalizeError = deps.onFinalizeError;
+  }
+
+  start(): void {
+    if (this.timer) return;
+    this.timer = setInterval(() => {
+      void this.sweepOnce();
+    }, this.sweepIntervalMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  hasRoom(sessionId: string): boolean {
+    return this.rooms.has(sessionId);
+  }
+
+  /** Load a RUNNING room into memory. Idempotent. */
+  async ensureRoom(sessionId: string): Promise<ActiveRoom | null> {
+    const existing = this.rooms.get(sessionId);
+    if (existing) return existing;
+
+    const session = await this.prisma.gameSession.findUnique({
+      where: { id: sessionId },
+      include: { results: true },
+    });
+    if (!session || session.kind !== 'ROOM' || session.status !== 'RUNNING') return null;
+    const players = session.results
+      .filter((result) => result.status === 'ACTIVE')
+      .map((result) => ({ actorId: result.actorId, nickname: result.nickname }));
+    if (players.length < 2) {
+      throw new EngineError(409, 'ROOM_NOT_ENOUGH_PLAYERS', 'The room needs at least two players.');
+    }
+    const settings = readRoomSettings(session);
+    const engine = new SpeedEngine({
+      sessionId,
+      players,
+      items: snapshotItems(session.snapshot),
+      settings,
+      startTime: session.startedAt?.getTime() ?? this.now(),
+      rulesVersion: session.rulesVersion,
+      random: this.random,
+      questionIds: this.questionIds,
+    });
+    const room: ActiveRoom = {
+      sessionId,
+      roomCode: session.roomCode ?? '',
+      engine,
+      sockets: new Map(),
+      queue: Promise.resolve(),
+      finalizing: false,
+      finalized: false,
+    };
+    this.rooms.set(sessionId, room);
+
+    const pending = this.lobbySockets.get(sessionId);
+    if (pending) {
+      for (const [actorId, socket] of pending) {
+        room.sockets.set(actorId, socket);
+        this.emitState(socket, actorId, room, this.now());
+      }
+      this.lobbySockets.delete(sessionId);
+    }
+    return room;
+  }
+
+  async attach(sessionId: string, tokenHash: string, socket: RoomSocket): Promise<void> {
+    let view;
+    try {
+      view = await getRoomState(this.prisma, sessionId, tokenHash);
+    } catch (err) {
+      this.failSocket(socket, err);
+      return;
+    }
+    const actorId = view.you.actorId;
+
+    if (view.status === 'CANCELLED' || view.status === 'FINISHED') {
+      socket.emit('room:ended', { sessionId, status: view.status, state: view });
+      this.scheduleDisconnect(socket);
+      return;
+    }
+    if (view.status === 'FINALIZING') {
+      socket.emit('room:state', view);
+      this.scheduleDisconnect(socket);
+      return;
+    }
+
+    if (view.status === 'LOBBY') {
+      this.replaceSocket(sessionId, actorId, socket);
+      const pending = this.lobbySockets.get(sessionId) ?? new Map<string, RoomSocket>();
+      pending.set(actorId, socket);
+      this.lobbySockets.set(sessionId, pending);
+      this.socketOwner.set(socket, { sessionId, actorId });
+      socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state: view });
+      return;
+    }
+
+    this.replaceSocket(sessionId, actorId, socket);
+    let room: ActiveRoom | null | undefined = this.rooms.get(sessionId);
+    if (!room) {
+      // Park the socket while the room is loaded.
+      const pending = this.lobbySockets.get(sessionId) ?? new Map<string, RoomSocket>();
+      pending.set(actorId, socket);
+      this.lobbySockets.set(sessionId, pending);
+      try {
+        room = await this.ensureRoom(sessionId);
+      } catch (err) {
+        pending.delete(actorId);
+        this.failSocket(socket, err);
+        return;
+      }
+    }
+    if (!room) {
+      socket.emit('room:ended', { sessionId, status: view.status, state: view });
+      this.scheduleDisconnect(socket);
+      return;
+    }
+    room.sockets.set(actorId, socket);
+    this.socketOwner.set(socket, { sessionId, actorId });
+    this.emitState(socket, actorId, room, this.now());
+    socket.emit('room:attached', {
+      sessionId,
+      roomCode: room.roomCode,
+      state: room.engine.stateFor(actorId, this.now()),
+    });
+  }
+
+  detach(socket: RoomSocket): void {
+    const owner = this.socketOwner.get(socket);
+    if (!owner) return;
+    const room = this.rooms.get(owner.sessionId);
+    if (room?.sockets.get(owner.actorId) === socket) room.sockets.delete(owner.actorId);
+    const pending = this.lobbySockets.get(owner.sessionId);
+    if (pending?.get(owner.actorId) === socket) pending.delete(owner.actorId);
+  }
+
+  /** Disconnect a kicked/left actor and remove them from live scoring. */
+  disconnectActor(sessionId: string, actorId: string): void {
+    const room = this.rooms.get(sessionId);
+    if (room) {
+      const socket = room.sockets.get(actorId);
+      room.sockets.delete(actorId);
+      room.engine.removePlayer(actorId);
+      if (socket) {
+        socket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+        this.scheduleDisconnect(socket);
+      }
+    }
+    const pending = this.lobbySockets.get(sessionId);
+    const pendingSocket = pending?.get(actorId);
+    if (pendingSocket) {
+      pending?.delete(actorId);
+      pendingSocket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+      this.scheduleDisconnect(pendingSocket);
+    }
+  }
+
+  /** Close a room after HTTP cancellation/end. */
+  closeRoom(sessionId: string, status: 'CANCELLED' | 'FINISHED' = 'CANCELLED'): void {
+    const room = this.rooms.get(sessionId);
+    if (room) {
+      for (const socket of room.sockets.values()) {
+        socket.emit('room:ended', { sessionId, status, final: room.engine.finalScores() });
+        this.scheduleDisconnect(socket);
+      }
+      this.rooms.delete(sessionId);
+    }
+    const pending = this.lobbySockets.get(sessionId);
+    if (pending) {
+      for (const socket of pending.values()) {
+        socket.emit('room:ended', { sessionId, status });
+        this.scheduleDisconnect(socket);
+      }
+      this.lobbySockets.delete(sessionId);
+    }
+  }
+
+  /** Best-effort shutdown: tell live sockets the process is ending. */
+  closeAll(status: 'CANCELLED' | 'FINISHED' = 'CANCELLED'): void {
+    for (const sessionId of new Set([...this.rooms.keys(), ...this.lobbySockets.keys()])) {
+      this.closeRoom(sessionId, status);
+    }
+  }
+
+  async answer(
+    sessionId: string,
+    actorId: string,
+    input: { questionId: string; choice: EngineChoice; requestId: string },
+  ): Promise<AnswerAck> {
+    let room: ActiveRoom | null | undefined = this.rooms.get(sessionId);
+    if (!room) room = await this.ensureRoom(sessionId);
+    if (!room) {
+      throw new EngineError(409, 'ROOM_NOT_RUNNING', 'This room is not running.');
+    }
+    if (!room.sockets.has(actorId)) {
+      throw new EngineError(403, 'NOT_ATTACHED', 'Attach to the room before answering.');
+    }
+    const receivedAt = this.now();
+    return this.enqueue(room, () =>
+      room.engine.answer({
+        actorId,
+        questionId: input.questionId,
+        choice: input.choice,
+        requestId: input.requestId,
+        receivedAt,
+      }),
+    );
+  }
+
+  stateFor(sessionId: string, actorId: string): EnginePublicState | null {
+    const room = this.rooms.get(sessionId);
+    return room ? room.engine.stateFor(actorId, this.now()) : null;
+  }
+
+  async sweepOnce(): Promise<void> {
+    const now = this.now();
+    for (const room of this.rooms.values()) {
+      void this.enqueue(room, () => this.processRoom(room, now)).catch(() => undefined);
+    }
+  }
+
+  private async processRoom(room: ActiveRoom, now: number): Promise<void> {
+    if (room.finalized) return;
+    // A failed finalization is retried even though the engine is already FINISHED.
+    if (room.engine.phase === 'FINISHED') {
+      await this.finalizeRoom(room, now);
+      return;
+    }
+    const events = room.engine.sweep(now);
+    for (const event of events) {
+      await this.publishEvent(room, event, now);
+    }
+  }
+
+  private async publishEvent(room: ActiveRoom, event: EngineEvent, now: number): Promise<void> {
+    if (event.type === 'QUESTION_OPENED') {
+      this.broadcastState(room, now, 'round:opened');
+      return;
+    }
+    if (event.type === 'REVEAL') {
+      this.broadcastState(room, now, 'round:reveal');
+      const standings = room.engine.standings();
+      for (const socket of room.sockets.values()) {
+        socket.emit('standings:updated', { sessionId: room.sessionId, standings, serverNow: now });
+      }
+      return;
+    }
+    if (event.type === 'FINISHED') {
+      this.broadcastState(room, now, 'room:state');
+      room.finalizing = true;
+      await this.finalizeRoom(room, now);
+    }
+  }
+
+  private async finalizeRoom(room: ActiveRoom, now: number): Promise<void> {
+    if (room.finalized) return;
+    room.finalizing = true;
+    try {
+      await this.prisma.gameSession.updateMany({
+        where: { id: room.sessionId, status: 'RUNNING' },
+        data: { status: 'FINALIZING' },
+      });
+      const finishedAt = new Date(now);
+      await this.finalizer.finalize({
+        sessionId: room.sessionId,
+        standings: room.engine.finalScores(),
+        finishedAt,
+        credentialExpiresAt: new Date(now + this.credentialTtlMs),
+      });
+      room.finalized = true;
+      room.finalizing = false;
+      const session = await this.prisma.gameSession.findUnique({
+        where: { id: room.sessionId },
+        select: { status: true },
+      });
+      const status = session?.status === 'CANCELLED' ? 'CANCELLED' : 'FINISHED';
+      const payload = {
+        sessionId: room.sessionId,
+        status,
+        standings: room.engine.standings(),
+        finishedAt: finishedAt.toISOString(),
+        serverNow: now,
+      };
+      for (const socket of room.sockets.values()) {
+        socket.emit('room:ended', payload);
+        this.scheduleDisconnect(socket);
+      }
+      this.rooms.delete(room.sessionId);
+    } catch (err) {
+      room.finalizing = false;
+      this.onFinalizeError?.(err);
+      // Keep the room in memory; the next sweep retries finalization.
+    }
+  }
+
+  private broadcastState(
+    room: ActiveRoom,
+    now: number,
+    eventName: 'round:opened' | 'round:reveal' | 'room:state',
+  ): void {
+    for (const [actorId, socket] of room.sockets) {
+      try {
+        const state = room.engine.stateFor(actorId, now);
+        socket.emit('room:state', state);
+        if (eventName !== 'room:state') socket.emit(eventName, state);
+      } catch {
+        // Removed players are handled by disconnectActor.
+      }
+    }
+  }
+
+  private emitState(socket: RoomSocket, actorId: string, room: ActiveRoom, now: number): void {
+    try {
+      socket.emit('room:state', room.engine.stateFor(actorId, now));
+    } catch {
+      // Ignore removed players.
+    }
+  }
+
+  private replaceSocket(sessionId: string, actorId: string, socket: RoomSocket): void {
+    const room = this.rooms.get(sessionId);
+    const existing = room?.sockets.get(actorId) ?? this.lobbySockets.get(sessionId)?.get(actorId);
+    if (existing && existing !== socket) existing.disconnect(true);
+  }
+
+  private failSocket(socket: RoomSocket, err: unknown): void {
+    const code = err instanceof EngineError ? err.code : 'ROOM_ATTACH_FAILED';
+    const message = err instanceof EngineError ? err.message : 'Could not attach to the room.';
+    socket.emit('room:error', { code, message });
+    this.scheduleDisconnect(socket);
+  }
+
+  private scheduleDisconnect(socket: RoomSocket): void {
+    const timer = setTimeout(() => socket.disconnect(true), 250);
+    timer.unref();
+  }
+
+  private enqueue<T>(room: ActiveRoom, task: () => Promise<T> | T): Promise<T> {
+    const next = room.queue.then(task, task);
+    room.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+}
+
+export function createRoomFinalizer(prisma: PrismaClient): RoomFinalizer {
+  return {
+    async finalize(payload: RoomFinalizePayload): Promise<void> {
+      await prisma.$transaction(async (tx) => {
+        const session = await tx.gameSession.findUnique({ where: { id: payload.sessionId } });
+        if (!session) return;
+        if (session.status === 'CANCELLED' || session.status === 'FINISHED') return;
+        await tx.gameSession.updateMany({
+          where: { id: payload.sessionId, status: { in: ['RUNNING', 'FINALIZING'] } },
+          data: {
+            status: 'FINISHED',
+            finishedAt: payload.finishedAt,
+            credentialExpiresAt: payload.credentialExpiresAt,
+          },
+        });
+        for (const standing of payload.standings) {
+          await tx.gameResult.updateMany({
+            where: {
+              sessionId: payload.sessionId,
+              actorId: standing.actorId,
+              status: 'ACTIVE',
+            },
+            data: {
+              status: 'FINALIZED',
+              score: standing.score,
+              eliminated: standing.eliminated,
+              finishedAt: payload.finishedAt,
+              credentialExpiresAt: payload.credentialExpiresAt,
+            },
+          });
+        }
+      });
+    },
+  };
+}

@@ -1,0 +1,510 @@
+import { randomUUID } from 'node:crypto';
+import type { RoomSettings } from './presets';
+
+export type EnginePhase = 'COUNTDOWN' | 'QUESTION' | 'REVEAL' | 'FINISHED';
+export type EngineChoice = 'HIGHER' | 'LOWER';
+
+export interface EngineItem {
+  id: string;
+  name: string;
+  value: number;
+  displayValue: string;
+  imageUrl: string | null;
+  sourceLabel?: string;
+  sourceYear?: number | null;
+}
+
+export interface EnginePlayerSeed {
+  actorId: string;
+  nickname: string;
+}
+
+export interface EngineSettings {
+  countdownMs: number;
+  roundCount: number;
+  roundDurationMs: number;
+  revealDurationMs: number;
+}
+
+export interface QuestionView {
+  id: string;
+  roundNumber: number;
+  left: { id: string; name: string; displayValue: string; imageUrl: string | null };
+  right: {
+    id: string;
+    name: string;
+    displayValue?: string;
+    value?: number;
+    imageUrl: string | null;
+  };
+  opensAt: number;
+  closesAt: number;
+  revealEndsAt: number | null;
+  correctChoice?: EngineChoice;
+}
+
+export interface RoundAnswerView {
+  actorId: string;
+  nickname: string;
+  choice: EngineChoice | null;
+  correct: boolean | null;
+  points: number;
+  score: number;
+}
+
+export interface RoundResultView {
+  roundNumber: number;
+  questionId: string;
+  correctChoice: EngineChoice;
+  rightValue: number;
+  rightDisplayValue: string;
+  answers: RoundAnswerView[];
+  standings: StandingsEntry[];
+}
+
+export interface StandingsEntry {
+  rank: number;
+  actorId: string;
+  nickname: string;
+  score: number;
+}
+
+export interface EnginePublicState {
+  sessionId: string;
+  mode: 'PVP_SPEED';
+  rulesVersion: string;
+  status: 'RUNNING' | 'FINISHED';
+  phase: EnginePhase;
+  roundNumber: number;
+  totalRounds: number;
+  stateVersion: number;
+  serverNow: number;
+  startsAt: number;
+  question: QuestionView | null;
+  you: {
+    actorId: string;
+    nickname: string;
+    submitted: boolean;
+    choice: EngineChoice | null;
+    pointsThisRound: number | null;
+    score: number;
+  };
+  standings: StandingsEntry[] | null;
+  roundResult: RoundResultView | null;
+}
+
+export interface AnswerAck {
+  accepted: true;
+  questionId: string;
+  requestId: string;
+  submitted: true;
+  serverNow: number;
+  stateVersion: number;
+}
+
+export interface EngineEvent {
+  type: 'QUESTION_OPENED' | 'REVEAL' | 'FINISHED';
+  stateVersion: number;
+}
+
+export class EngineError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+
+  constructor(statusCode: number, code: string, message: string) {
+    super(message);
+    this.name = 'EngineError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+interface PlayerState {
+  actorId: string;
+  nickname: string;
+  score: number;
+}
+
+interface StoredAnswer {
+  choice: EngineChoice;
+  receivedAt: number;
+  correct: boolean;
+  points: number;
+}
+
+interface QuestionInternal {
+  id: string;
+  roundNumber: number;
+  left: EngineItem;
+  right: EngineItem;
+  correctChoice: EngineChoice;
+  opensAt: number;
+  closesAt: number;
+  revealEndsAt: number | null;
+}
+
+const SCORING_BASE = 100;
+const SCORING_BONUS = 900;
+
+function clampInt(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+/**
+ * Shared-round speed engine.
+ *
+ * All players see the same pair and the same close deadline. Answers are accepted
+ * once per actor per round; correctness and points are withheld from the public
+ * state until the synchronized reveal. The runtime supplies the authoritative
+ * clock and serializes calls per room.
+ */
+export class SpeedEngine {
+  readonly sessionId: string;
+  readonly rulesVersion: string;
+  readonly mode = 'PVP_SPEED' as const;
+
+  private readonly settings: EngineSettings;
+  private readonly items: EngineItem[];
+  private readonly players = new Map<string, PlayerState>();
+  private readonly answers = new Map<string, StoredAnswer>();
+  private readonly receipts = new Map<string, Map<string, AnswerAck>>();
+  private readonly random: () => number;
+  private readonly questionIds: () => string;
+
+  private phaseValue: EnginePhase = 'COUNTDOWN';
+  private roundIndex = 0;
+  private questionValue: QuestionInternal | null = null;
+  private startsAtValue: number;
+  private stateVersionValue = 1;
+  private finishedAtValue: number | null = null;
+  private roundResultValue: RoundResultView | null = null;
+
+  constructor(input: {
+    sessionId: string;
+    players: EnginePlayerSeed[];
+    items: EngineItem[];
+    settings: RoomSettings;
+    startTime: number;
+    rulesVersion: string;
+    random?: () => number;
+    questionIds?: () => string;
+  }) {
+    if (input.items.length < 2) {
+      throw new EngineError(400, 'NOT_ENOUGH_ITEMS', 'The room content needs at least two items.');
+    }
+    if (new Set(input.items.map((item) => item.value)).size < 2) {
+      throw new EngineError(400, 'NOT_ENOUGH_DISTINCT_VALUES', 'The room content needs at least two distinct values.');
+    }
+    if (input.players.length < 2) {
+      throw new EngineError(400, 'NOT_ENOUGH_PLAYERS', 'The room needs at least two players.');
+    }
+
+    this.sessionId = input.sessionId;
+    this.rulesVersion = input.rulesVersion;
+    this.items = input.items;
+    this.random = input.random ?? Math.random;
+    this.questionIds = input.questionIds ?? randomUUID;
+    this.settings = {
+      countdownMs: clampInt(input.settings.countdownMs, 0, 60_000),
+      roundCount: clampInt(input.settings.roundCount, 1, 50),
+      roundDurationMs: clampInt(input.settings.roundDurationMs, 1_000, 600_000),
+      revealDurationMs: clampInt(input.settings.revealDurationMs, 0, 60_000),
+    };
+    this.startsAtValue = input.startTime + this.settings.countdownMs;
+
+    for (const player of input.players) {
+      this.players.set(player.actorId, {
+        actorId: player.actorId,
+        nickname: player.nickname,
+        score: 0,
+      });
+    }
+  }
+
+  get phase(): EnginePhase {
+    return this.phaseValue;
+  }
+
+  get stateVersion(): number {
+    return this.stateVersionValue;
+  }
+
+  get startTime(): number {
+    return this.startsAtValue;
+  }
+
+  get finishedAt(): number | null {
+    return this.finishedAtValue;
+  }
+
+  get roundNumber(): number {
+    return this.roundIndex + 1;
+  }
+
+  /** Advance any elapsed phase. Idempotent and safe to call repeatedly. */
+  sweep(now: number): EngineEvent[] {
+    const events: EngineEvent[] = [];
+    // Catch up through elapsed phases (late sweeps must not strand the room).
+    for (let step = 0; step < 4; step += 1) {
+      if (this.phaseValue === 'COUNTDOWN' && now >= this.startsAtValue) {
+        this.openQuestion(this.startsAtValue, events);
+        continue;
+      }
+      if (this.phaseValue === 'QUESTION' && this.questionValue && now >= this.questionValue.closesAt) {
+        this.reveal(this.questionValue.closesAt, events);
+        continue;
+      }
+      if (this.phaseValue === 'REVEAL' && this.questionValue?.revealEndsAt !== null &&
+          this.questionValue?.revealEndsAt !== undefined && now >= this.questionValue.revealEndsAt) {
+        if (this.roundIndex + 1 >= this.settings.roundCount) {
+          this.finish(this.questionValue.revealEndsAt, events);
+        } else {
+          const opensAt = this.questionValue.revealEndsAt;
+          this.roundIndex += 1;
+          this.openQuestion(opensAt, events);
+        }
+        continue;
+      }
+      break;
+    }
+    return events;
+  }
+
+  private openQuestion(opensAt: number, events: EngineEvent[]): void {
+    const pair = this.pickPair();
+    this.answers.clear();
+    this.roundResultValue = null;
+    this.questionValue = {
+      id: this.questionIds(),
+      roundNumber: this.roundIndex + 1,
+      left: pair.left,
+      right: pair.right,
+      correctChoice: pair.right.value > pair.left.value ? 'HIGHER' : 'LOWER',
+      opensAt,
+      closesAt: opensAt + this.settings.roundDurationMs,
+      revealEndsAt: null,
+    };
+    this.phaseValue = 'QUESTION';
+    this.stateVersionValue += 1;
+    events.push({ type: 'QUESTION_OPENED', stateVersion: this.stateVersionValue });
+  }
+
+  private pickPair(): { left: EngineItem; right: EngineItem } {
+    const pick = (): EngineItem => {
+      const index = Math.min(
+        this.items.length - 1,
+        Math.max(0, Math.floor(this.random() * this.items.length)),
+      );
+      return this.items[index];
+    };
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const left = pick();
+      const right = pick();
+      if (left.id !== right.id && left.value !== right.value) return { left, right };
+    }
+    for (const left of this.items) {
+      for (const right of this.items) {
+        if (left.id !== right.id && left.value !== right.value) return { left, right };
+      }
+    }
+    throw new EngineError(400, 'NOT_ENOUGH_DISTINCT_VALUES', 'No comparable pair exists.');
+  }
+
+  private reveal(at: number, events: EngineEvent[]): void {
+    const question = this.questionValue;
+    if (!question) return;
+
+    for (const player of this.players.values()) {
+      const answer = this.answers.get(player.actorId);
+      if (answer?.correct) player.score += answer.points;
+    }
+    question.revealEndsAt = at + this.settings.revealDurationMs;
+    this.phaseValue = 'REVEAL';
+    this.stateVersionValue += 1;
+
+    const standings = this.standings();
+    const answers = [...this.players.values()].map((player) => {
+      const answer = this.answers.get(player.actorId);
+      return {
+        actorId: player.actorId,
+        nickname: player.nickname,
+        choice: answer?.choice ?? null,
+        correct: answer ? answer.correct : null,
+        points: answer?.points ?? 0,
+        score: player.score,
+      };
+    });
+    this.roundResultValue = {
+      roundNumber: question.roundNumber,
+      questionId: question.id,
+      correctChoice: question.correctChoice,
+      rightValue: question.right.value,
+      rightDisplayValue: question.right.displayValue,
+      answers,
+      standings,
+    };
+    events.push({ type: 'REVEAL', stateVersion: this.stateVersionValue });
+  }
+
+  private finish(at: number, events: EngineEvent[]): void {
+    this.phaseValue = 'FINISHED';
+    this.finishedAtValue = at;
+    this.stateVersionValue += 1;
+    events.push({ type: 'FINISHED', stateVersion: this.stateVersionValue });
+  }
+
+  answer(input: {
+    actorId: string;
+    questionId: string;
+    choice: EngineChoice;
+    requestId: string;
+    receivedAt: number;
+  }): AnswerAck {
+    const player = this.players.get(input.actorId);
+    if (!player) {
+      throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
+    }
+    const receiptKey = `${input.questionId}:${input.requestId}`;
+    const receipts = this.receipts.get(input.actorId);
+    const cached = receipts?.get(receiptKey);
+    if (cached) return cached;
+
+    const question = this.questionValue;
+    if (this.phaseValue !== 'QUESTION' || !question) {
+      throw new EngineError(409, 'NOT_ACCEPTING_ANSWERS', 'The room is not accepting answers.');
+    }
+    if (question.id !== input.questionId) {
+      throw new EngineError(409, 'STALE_QUESTION', 'This question is no longer active.');
+    }
+    if (input.receivedAt >= question.closesAt) {
+      throw new EngineError(409, 'DEADLINE_PASSED', 'The answer deadline has passed.');
+    }
+    if (this.answers.has(input.actorId)) {
+      throw new EngineError(409, 'ALREADY_ANSWERED', 'You already answered this round.');
+    }
+
+    const correct = input.choice === question.correctChoice;
+    const remaining = Math.max(
+      0,
+      Math.min(this.settings.roundDurationMs, question.closesAt - input.receivedAt),
+    );
+    const points = correct
+      ? SCORING_BASE + Math.floor((SCORING_BONUS * remaining) / this.settings.roundDurationMs)
+      : 0;
+    this.answers.set(input.actorId, {
+      choice: input.choice,
+      receivedAt: input.receivedAt,
+      correct,
+      points,
+    });
+
+    const ack: AnswerAck = {
+      accepted: true,
+      questionId: question.id,
+      requestId: input.requestId,
+      submitted: true,
+      serverNow: input.receivedAt,
+      stateVersion: this.stateVersionValue,
+    };
+    const actorReceipts = this.receipts.get(input.actorId) ?? new Map<string, AnswerAck>();
+    actorReceipts.set(receiptKey, ack);
+    this.receipts.set(input.actorId, actorReceipts);
+    return ack;
+  }
+
+  stateFor(actorId: string, now: number): EnginePublicState {
+    const player = this.players.get(actorId);
+    if (!player) {
+      throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
+    }
+    const question = this.questionValue;
+    const answer = this.answers.get(actorId);
+    const revealed = this.phaseValue === 'REVEAL' || this.phaseValue === 'FINISHED';
+
+    let questionView: QuestionView | null = null;
+    if (question) {
+      questionView = {
+        id: question.id,
+        roundNumber: question.roundNumber,
+        left: {
+          id: question.left.id,
+          name: question.left.name,
+          displayValue: question.left.displayValue,
+          imageUrl: question.left.imageUrl,
+        },
+        right: {
+          id: question.right.id,
+          name: question.right.name,
+          imageUrl: question.right.imageUrl,
+          ...(revealed
+            ? { value: question.right.value, displayValue: question.right.displayValue }
+            : {}),
+        },
+        opensAt: question.opensAt,
+        closesAt: question.closesAt,
+        revealEndsAt: question.revealEndsAt,
+        ...(revealed ? { correctChoice: question.correctChoice } : {}),
+      };
+    }
+
+    return {
+      sessionId: this.sessionId,
+      mode: this.mode,
+      rulesVersion: this.rulesVersion,
+      status: this.phaseValue === 'FINISHED' ? 'FINISHED' : 'RUNNING',
+      phase: this.phaseValue,
+      roundNumber: Math.min(this.roundIndex + 1, this.settings.roundCount),
+      totalRounds: this.settings.roundCount,
+      stateVersion: this.stateVersionValue,
+      serverNow: now,
+      startsAt: this.startsAtValue,
+      question: questionView,
+      you: {
+        actorId: player.actorId,
+        nickname: player.nickname,
+        submitted: Boolean(answer),
+        choice: revealed ? answer?.choice ?? null : null,
+        pointsThisRound: revealed ? answer?.points ?? 0 : null,
+        score: player.score,
+      },
+      standings: revealed ? this.standings() : null,
+      roundResult: revealed ? this.roundResultValue : null,
+    };
+  }
+
+  /** Remove a kicked/left participant from future answers, standings and results. */
+  removePlayer(actorId: string): void {
+    this.players.delete(actorId);
+    this.answers.delete(actorId);
+    this.receipts.delete(actorId);
+  }
+
+  standings(): StandingsEntry[] {
+    const sorted = [...this.players.values()].sort(
+      (a, b) => b.score - a.score || a.actorId.localeCompare(b.actorId),
+    );
+    let lastScore: number | null = null;
+    let rank = 0;
+    return sorted.map((player, index) => {
+      if (lastScore === null || player.score !== lastScore) {
+        rank = index + 1;
+        lastScore = player.score;
+      }
+      return {
+        rank,
+        actorId: player.actorId,
+        nickname: player.nickname,
+        score: player.score,
+      };
+    });
+  }
+
+  finalScores(): Array<{ actorId: string; nickname: string; score: number; eliminated: boolean }> {
+    return [...this.players.values()].map((player) => ({
+      actorId: player.actorId,
+      nickname: player.nickname,
+      score: player.score,
+      eliminated: false,
+    }));
+  }
+}

@@ -1,16 +1,16 @@
 # Higher or Lower — Backend API
 
-A small, server-authoritative Node + TypeScript + Express backend for the solo
-**Classic** and **Time Attack** Higher or Lower game modes, backed by Prisma and
-PostgreSQL. This is a standalone repository: it does **not** contain or import the
-Next.js frontend.
+A small, server-authoritative Node + TypeScript + Express + Socket.IO backend for
+solo **Classic**/**Time Attack** and guest-room multiplayer Higher or Lower,
+backed by Prisma and PostgreSQL. This is a standalone repository: it does **not**
+contain or import the Next.js frontend.
 
 - Framework: Express 4, TypeScript, Zod validation, Helmet, CORS allowlist, rate limiting, pino logging.
 - Data: Supabase PostgreSQL via Prisma (catalog + four gameplay tables). Local development uses Docker PostgreSQL 16.
 - Accounts: Supabase Auth (creator identity). Images: Supabase Storage in a later pass.
 - Hosting: Express on Render (one persistent instance; `PORT` from the environment).
 - Runtime: single-process, in-memory session runtime with a per-session command queue. No Redis.
-- Socket.IO: intentionally **not** included in this HTTP-only pass.
+- Socket.IO: live room attach/answer/reveal on the same HTTP server; lifecycle stays HTTP-authoritative.
 
 > ## Unresolved frontend authority (important)
 >
@@ -254,7 +254,15 @@ revision and returns a one-time opaque game token.
   host leave cancels the room; remaining participants keep read credentials.
 - Room state never includes the snapshot, token hashes or numeric comparison
   values.
-- Pass 5 exposes lifecycle over HTTP. Socket.IO live rounds are the next pass.
+- Live rounds use Socket.IO (`/socket.io`) with handshake auth
+  `{ sessionId, gameToken }`. Lifecycle remains HTTP-authoritative. See
+  [`docs/SOCKET_CONTRACT.md`](docs/SOCKET_CONTRACT.md).
+- `PVP_SPEED` v1: 5 shared rounds × 15s, 3s reveal/countdown. A correct answer
+  scores `100 + floor(900 * remainingMs / roundDurationMs)`; wrong/no answer
+  scores 0. Acceptance is private; correctness, the right value, per-round deltas
+  and standings are withheld until the synchronized reveal.
+- Results are saved atomically: one transaction finalizes the session and every
+  active participant row before `room:ended` is emitted.
 
 ## Providers
 

@@ -16,7 +16,7 @@ import type { CreateRoomBody, JoinRoomBody } from './schemas';
 const MS_PER_DAY = 86_400_000;
 const MAX_CODE_ATTEMPTS = 6;
 
-export type RoomStatus = 'LOBBY' | 'RUNNING' | 'CANCELLED' | 'FINISHED';
+export type RoomStatus = 'LOBBY' | 'RUNNING' | 'FINALIZING' | 'CANCELLED' | 'FINISHED';
 
 export interface RoomPlayerView {
   actorId: string;
@@ -103,7 +103,7 @@ export function generateRoomCode(): string {
   return code;
 }
 
-function settingsOf(session: { settings: Prisma.JsonValue }): RoomSettings {
+export function readRoomSettings(session: { settings: Prisma.JsonValue }): RoomSettings {
   const raw = (session.settings ?? {}) as Partial<RoomSettings>;
   const mode: RoomMode = raw.mode === 'PVP_SPEED' ? 'PVP_SPEED' : 'PVP_SPEED';
   const base = presetForMode(mode);
@@ -128,7 +128,7 @@ function settingsOf(session: { settings: Prisma.JsonValue }): RoomSettings {
 }
 
 function lobbyExpiresAt(session: SessionWithResults): number {
-  return session.createdAt.getTime() + settingsOf(session).lobbyTtlMs;
+  return session.createdAt.getTime() + readRoomSettings(session).lobbyTtlMs;
 }
 
 function isLobbyExpired(session: SessionWithResults, now: number): boolean {
@@ -140,7 +140,7 @@ function buildState(
   membership: MembershipWithSession,
   now: number,
 ): RoomStateView {
-  const settings = settingsOf(session);
+  const settings = readRoomSettings(session);
   const active = session.results.filter((result) => result.status === 'ACTIVE');
   const players = [...session.results]
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))
@@ -369,7 +369,7 @@ export async function joinRoom(
         throw ApiError.conflict('This room is no longer accepting players.', 'ROOM_NOT_JOINABLE');
       }
       if (isLobbyExpired(session, now)) throw new RoomExpiredError(session.id);
-      const settings = settingsOf(session);
+      const settings = readRoomSettings(session);
       const active = session.results.filter((result) => result.status === 'ACTIVE').length;
       if (active >= settings.maxPlayers) {
         throw ApiError.conflict('This room is full.', 'ROOM_FULL');
@@ -449,7 +449,7 @@ export async function startRoom(
         throw ApiError.conflict('This room is no longer available.', 'ROOM_NOT_JOINABLE');
       }
       if (isLobbyExpired(session, now)) throw new RoomExpiredError(session.id);
-      const settings = settingsOf(session);
+      const settings = readRoomSettings(session);
       const active = session.results.filter((result) => result.status === 'ACTIVE').length;
       if (active < settings.minPlayers) {
         throw ApiError.conflict(
@@ -480,8 +480,14 @@ export async function leaveRoom(
   sessionId: string,
   tokenHash: string,
   now: number = Date.now(),
-): Promise<{ sessionId: string; status: 'LEFT'; roomStatus: RoomStatus }> {
-  const roomStatus = await prisma.$transaction(async (tx) => {
+): Promise<{
+  sessionId: string;
+  status: 'LEFT';
+  roomStatus: RoomStatus;
+  actorId: string;
+  isHost: boolean;
+}> {
+  const result = await prisma.$transaction(async (tx) => {
     if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
     const session = await tx.gameSession.findUnique({
       where: { id: sessionId },
@@ -499,7 +505,11 @@ export async function leaveRoom(
 
     if (session.hostActorId === membership.actorId) {
       await cancelRoomInTransaction(tx, sessionId, now, membership.actorId);
-      return 'CANCELLED' as RoomStatus;
+      return {
+        roomStatus: 'CANCELLED' as RoomStatus,
+        actorId: membership.actorId,
+        isHost: true,
+      };
     }
 
     const updated = await tx.gameResult.updateMany({
@@ -513,10 +523,14 @@ export async function leaveRoom(
     if (updated.count === 0) {
       throw ApiError.notFound('Participant not found.');
     }
-    return (session.status as RoomStatus);
+    return {
+      roomStatus: session.status as RoomStatus,
+      actorId: membership.actorId,
+      isHost: false,
+    };
   });
 
-  return { sessionId, status: 'LEFT', roomStatus };
+  return { sessionId, status: 'LEFT', ...result };
 }
 
 export async function kickPlayer(
