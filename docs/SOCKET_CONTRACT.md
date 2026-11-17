@@ -64,6 +64,17 @@ HP elimination does not remove it). This mirrors the solo terminal grace policy.
   same valid token reattaches and emits `room:attached` + `room:ended`.
 - After the window, the room is removed, sockets receive `room:closed` and are
   disconnected, and retries return `ROOM_NOT_RUNNING`.
+- **Host leave vs host end:** host leave cancels the room, revokes the departing
+  host credential and removes that host's runtime/socket/receipt authority
+  immediately while other valid participants keep the terminal receipt window.
+  Host end (`POST /rooms/:id/end`) cancels without revoking the host; retained
+  host access follows the same window.
+- **Cancelled projection:** while a cancelled room is retained, `room:state`,
+  `room:resync`, terminal attach and reconnect return
+  `status: "CANCELLED"`, `phase: "CANCELLED"`, `question: null`,
+  `standings: null`, `roundResult: null`, and only `you.actorId`/`you.nickname`.
+  They never return a live question, right-hand value, correct choice, private
+  answer, or active phase. `room:ended` reports the same CANCELLED status.
 - Receipts are per-process only. A restart loses them; there is no durable replay,
   per-answer database row, Redis, or restart recovery.
 

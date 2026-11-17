@@ -144,7 +144,7 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits }: RoomS
         return;
       }
       try {
-        const state = runtime.stateFor(sessionId, actorId);
+        const state = runtime.stateFor(sessionId, actorId, socket);
         if (!state) {
           respond?.({ ok: false, error: { code: 'ROOM_NOT_RUNNING', message: 'This room is not running.' } });
           return;

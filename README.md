@@ -157,9 +157,9 @@ No profiles, answers, rounds, rankings or guest-account tables.
 | GET | `/rooms/:id` | room game token | Safe room state; same token reconnects as the same participant. |
 | GET | `/rooms/:id/results` | room game token | Safe room results/standings. |
 | POST | `/rooms/:id/start` | host game token | Host starts a lobby with ≥2 active players. |
-| POST | `/rooms/:id/leave` | room game token | Leave; host leave cancels the room. |
+| POST | `/rooms/:id/leave` | room game token | Leave; host leave cancels the room and revokes host runtime authority. |
 | POST | `/rooms/:id/kick` | host game token | Remove a participant and revoke that credential. |
-| POST | `/rooms/:id/end` | host game token | End/cancel the room; idempotent and retains rows. |
+| POST | `/rooms/:id/end` | host game token | End/cancel the room; idempotent, retains rows and host retained-read access. |
 | GET | `/playsets` | none | Published, public playset metadata, paginated (max page size 50). |
 | GET | `/playsets/:id` | none | Safe metadata + previews (no numeric answer values). |
 | POST | `/sessions` | rate-limited | Guest solo create `{playsetId, mode}` → `{sessionId, gameToken, state}`. |
@@ -258,8 +258,10 @@ successful start do not alter the active snapshot.
   cancel them without deleting rows.
 - The same game token reconnects as the same `actorId`; it never creates a second
   membership.
-- Leaving or being kicked revokes that participant's credential immediately. A
-  host leave cancels the room; remaining participants keep read credentials.
+- Leaving or being kicked revokes that participant's credential and runtime
+  socket authority immediately. A host leave cancels the room and revokes the
+  departing host; remaining participants keep read credentials and the terminal
+  receipt window. Host **end** cancels without revoking the host.
 - Room state never includes the snapshot, token hashes or numeric comparison
   values.
 - Live rounds use Socket.IO (`/socket.io`) with handshake auth

@@ -175,7 +175,10 @@ PUBLIC/UNLISTED content and freezes the current revision with the RUNNING
 transition; a `409 ROOM_CONTENT_UNAVAILABLE` leaves the room in LOBBY. Accepted
 answer receipts are retained in process memory for 30 seconds after terminal;
 terminal sockets remain available for that window, then receive `room:closed`
-and disconnect. A restart loses these receipts.
+and disconnect. A restart loses these receipts. Host leave revokes the departing
+host immediately; host end retains the host under the same window. Cancelled
+rooms expose a safe `CANCELLED`/`CANCELLED` projection with no live question or
+unresolved answer values; host leave and end are intentionally different.
 
 ## 9. Diagnostics
 

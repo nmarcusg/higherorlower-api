@@ -112,6 +112,32 @@ function connect(baseUrl: string, sessionId: string, gameToken: string): ClientS
   });
 }
 
+function connectError(baseUrl: string, sessionId: string, gameToken: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = ioClient(baseUrl, {
+      auth: { sessionId, gameToken },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+      timeout: 5_000,
+    });
+    const timer = setTimeout(() => {
+      socket.disconnect();
+      reject(new Error('timeout waiting for connect_error'));
+    }, 6_000);
+    socket.on('connect_error', (err: Error) => {
+      clearTimeout(timer);
+      socket.disconnect();
+      resolve(err.message);
+    });
+    socket.on('connect', () => {
+      clearTimeout(timer);
+      socket.disconnect();
+      reject(new Error('unexpected socket connection'));
+    });
+  });
+}
+
 describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
   let prisma: PrismaClient;
   let gameRuntime: GameRuntime;
@@ -595,6 +621,252 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
       hostSocket.disconnect();
       guestSocket.disconnect();
       reconnected?.disconnect();
+    }
+  }, 20_000);
+
+  it('retains host access and receipt after HTTP end', async () => {
+    const { host, guest } = await createAndJoin('PVP_SPEED');
+    await shorten(host.sessionId);
+    const startRes = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
+    expect(startRes.status).toBe(200);
+    const hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+    try {
+      await once<unknown>(hostSocket, 'room:attached');
+      const opened = await once<EngineState>(hostSocket, 'round:opened');
+      const request = {
+        questionId: opened.question!.id,
+        choice: 'HIGHER',
+        requestId: 'host-end-receipt',
+      };
+      const ack = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', request);
+      expect(ack.ok).toBe(true);
+      const endedEvent = once<{
+        status: string;
+        state: {
+          status: string;
+          phase: string;
+          stateVersion: number;
+          question: null;
+          standings: null;
+          roundResult: null;
+        };
+      }>(hostSocket, 'room:ended');
+      const ended = await post(`/api/v1/rooms/${host.sessionId}/end`, {}, host.gameToken);
+      expect(ended.status).toBe(200);
+      const endedProjection = await endedEvent;
+      expect(endedProjection.status).toBe('CANCELLED');
+      expect(endedProjection.state).toMatchObject({
+        status: 'CANCELLED',
+        phase: 'CANCELLED',
+        question: null,
+        standings: null,
+        roundResult: null,
+      });
+      const persistedBeforeRetry = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: host.sessionId },
+        include: { results: true },
+      });
+      const resync = await emitAck<{ ok: boolean; state: EngineState }>(
+        hostSocket,
+        'room:resync',
+        {},
+      );
+      expect(resync.ok).toBe(true);
+      expect(resync.state).toMatchObject({
+        status: 'CANCELLED',
+        phase: 'CANCELLED',
+        question: null,
+        standings: null,
+        roundResult: null,
+      });
+      expect(resync.state.stateVersion).toBe(endedProjection.state.stateVersion);
+      const retry = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', request);
+      expect(retry).toMatchObject({ ok: true, accepted: true });
+      const persistedAfterRetry = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: host.sessionId },
+        include: { results: true },
+      });
+      expect(persistedAfterRetry.status).toBe(persistedBeforeRetry.status);
+      expect(persistedAfterRetry.results.map((row) => [row.actorId, row.status, row.score])).toEqual(
+        persistedBeforeRetry.results.map((row) => [row.actorId, row.status, row.score]),
+      );
+      const http = await fetch(`${baseUrl}/api/v1/rooms/${host.sessionId}`, {
+        headers: { authorization: `Bearer ${host.gameToken}` },
+      });
+      expect(http.status).toBe(200);
+      expect(((await http.json()) as { status: string }).status).toBe('CANCELLED');
+      void guest;
+    } finally {
+      hostSocket.disconnect();
+    }
+  }, 20_000);
+
+  it('revokes host leave through the HTTP-to-socket path and projects CANCELLED', async () => {
+    const { host, guest } = await createAndJoin('PVP_SPEED');
+    await shorten(host.sessionId);
+    const startRes = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
+    expect(startRes.status).toBe(200);
+
+    const hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+    const guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+    try {
+      await Promise.all([
+        once<unknown>(hostSocket, 'room:attached'),
+        once<unknown>(guestSocket, 'room:attached'),
+      ]);
+      const opened = await once<EngineState>(hostSocket, 'round:opened');
+      const hostRequest = {
+        questionId: opened.question!.id,
+        choice: 'HIGHER',
+        requestId: 'host-leave-receipt',
+      };
+      const guestRequest = {
+        questionId: opened.question!.id,
+        choice: 'LOWER',
+        requestId: 'guest-retained-receipt',
+      };
+      const hostAck = await emitAck<Record<string, unknown>>(
+        hostSocket,
+        'room:answer',
+        hostRequest,
+      );
+      const guestAck = await emitAck<Record<string, unknown>>(
+        guestSocket,
+        'room:answer',
+        guestRequest,
+      );
+      expect(hostAck.ok).toBe(true);
+      expect(guestAck.ok).toBe(true);
+
+      const hostRemoved = Promise.race([
+        once<{ code: string }>(hostSocket, 'room:error').then((err) => err.code),
+        once<string>(hostSocket, 'disconnect').then(() => 'DISCONNECTED'),
+      ]);
+      const guestEnded = once<{
+        status: string;
+        state: {
+          sessionId: string;
+          mode: string;
+          rulesVersion: string;
+          status: string;
+          phase: string;
+          stateVersion: number;
+          question: null;
+          standings: null;
+          roundResult: null;
+          you: { actorId: string; nickname: string };
+        };
+      }>(guestSocket, 'room:ended');
+      let hostAcceptedAfterLeave = false;
+      hostSocket.on('answer:accepted', () => {
+        hostAcceptedAfterLeave = true;
+      });
+
+      const leave = await post(`/api/v1/rooms/${host.sessionId}/leave`, {}, host.gameToken);
+      expect(leave.status).toBe(200);
+      expect(await hostRemoved).toMatch(/REMOVED_FROM_ROOM|DISCONNECTED/);
+      const endedProjection = await guestEnded;
+      expect(endedProjection.status).toBe('CANCELLED');
+      expect(endedProjection.state).toMatchObject({
+        status: 'CANCELLED',
+        phase: 'CANCELLED',
+        question: null,
+        standings: null,
+        roundResult: null,
+      });
+      const persistedBeforeRetry = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: host.sessionId },
+        include: { results: true },
+      });
+
+      // Attempts through the old host socket must not succeed.
+      hostSocket.emit('room:answer', hostRequest);
+      hostSocket.emit('room:resync', {});
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(hostAcceptedAfterLeave).toBe(false);
+      expect(hostSocket.connected).toBe(false);
+
+      const hostHttp = await fetch(`${baseUrl}/api/v1/rooms/${host.sessionId}`, {
+        headers: { authorization: `Bearer ${host.gameToken}` },
+      });
+      expect(hostHttp.status).toBe(401);
+      await expect(
+        connectError(baseUrl, host.sessionId, host.gameToken),
+      ).resolves.toMatch(/UNAUTHORIZED|FORBIDDEN/i);
+
+      // The remaining authorized participant keeps the terminal projection and
+      // their own receipt for the fixed retention window.
+      const guestResync = await emitAck<{ ok: boolean; state: EngineState }>(
+        guestSocket,
+        'room:resync',
+        {},
+      );
+      expect(guestResync.ok).toBe(true);
+      expect(guestResync.state).toMatchObject({
+        status: 'CANCELLED',
+        phase: 'CANCELLED',
+        question: null,
+        standings: null,
+        roundResult: null,
+      });
+      expect(guestResync.state).toMatchObject({
+        sessionId: endedProjection.state.sessionId,
+        mode: endedProjection.state.mode,
+        rulesVersion: endedProjection.state.rulesVersion,
+        status: 'CANCELLED',
+        phase: 'CANCELLED',
+        stateVersion: endedProjection.state.stateVersion,
+        question: null,
+        standings: null,
+        roundResult: null,
+        you: endedProjection.state.you,
+      });
+      const guestRetry = await emitAck<Record<string, unknown>>(
+        guestSocket,
+        'room:answer',
+        guestRequest,
+      );
+      expect(guestRetry).toMatchObject({ ok: true, accepted: true });
+      const { ok: _ok, ...guestRetryReceipt } = guestRetry;
+      const { ok: _guestOk, ...guestOriginalReceipt } = guestAck;
+      expect(guestRetryReceipt).toEqual(guestOriginalReceipt);
+
+      const persistedAfterRetry = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: host.sessionId },
+        include: { results: true },
+      });
+      expect(persistedAfterRetry.status).toBe(persistedBeforeRetry.status);
+      expect(
+        persistedAfterRetry.results.map((row) => [
+          row.actorId,
+          row.status,
+          row.score,
+          row.eliminated,
+          row.maxStreak,
+          row.finalHp,
+          row.eliminationReason,
+        ]),
+      ).toEqual(
+        persistedBeforeRetry.results.map((row) => [
+          row.actorId,
+          row.status,
+          row.score,
+          row.eliminated,
+          row.maxStreak,
+          row.finalHp,
+          row.eliminationReason,
+        ]),
+      );
+
+      const guestHttp = await fetch(`${baseUrl}/api/v1/rooms/${host.sessionId}`, {
+        headers: { authorization: `Bearer ${guest.gameToken}` },
+      });
+      expect(guestHttp.status).toBe(200);
+      const guestView = (await guestHttp.json()) as { status: string };
+      expect(guestView.status).toBe('CANCELLED');
+    } finally {
+      hostSocket.disconnect();
+      guestSocket.disconnect();
     }
   }, 20_000);
 

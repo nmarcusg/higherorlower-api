@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { hashToken } from '../src/middleware/game-auth';
 import { createRoom, joinRoom, startRoom } from '../src/rooms/service';
-import { RoomRuntime, type RoomSocket } from '../src/rooms/runtime';
+import {
+  RoomRuntime,
+  type CancelledRoomState,
+  type RoomSocket,
+} from '../src/rooms/runtime';
 import type { EnginePublicState } from '../src/rooms/engine';
 import { seedSyntheticFixtures } from '../prisma/seed';
 
@@ -46,6 +50,7 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     sessionId: string;
     actorId: string;
     startedAt: number;
+    hostToken: string;
   }> {
     const host = await createRoom(
       prisma,
@@ -75,7 +80,86 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
       sessionId: host.sessionId,
       actorId: host.state.you.actorId,
       startedAt: session.startedAt!.getTime(),
+      hostToken: host.gameToken,
     };
+  }
+
+  function delayedGameResultFindFirst(base: PrismaClient): {
+    prisma: PrismaClient;
+    reached: () => Promise<void>;
+    release: () => void;
+  } {
+    let release!: () => void;
+    let reachedResolve!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reached = new Promise<void>((resolve) => {
+      reachedResolve = resolve;
+    });
+    const prisma = new Proxy(base, {
+      get(target, prop) {
+        if (prop === 'gameResult') {
+          return new Proxy(target.gameResult, {
+            get(resultClient, resultProp) {
+              if (resultProp === 'findFirst') {
+                return async (...args: Parameters<typeof resultClient.findFirst>) => {
+                  reachedResolve();
+                  await gate;
+                  return resultClient.findFirst(...args);
+                };
+              }
+              const value = Reflect.get(resultClient, resultProp);
+              return typeof value === 'function' ? value.bind(resultClient) : value;
+            },
+          });
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as PrismaClient;
+    return { prisma, reached: () => reached, release };
+  }
+
+  function delaySecondGameSessionFindUnique(base: PrismaClient): {
+    prisma: PrismaClient;
+    reached: () => Promise<void>;
+    release: () => void;
+  } {
+    let calls = 0;
+    let release!: () => void;
+    let reachedResolve!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reached = new Promise<void>((resolve) => {
+      reachedResolve = resolve;
+    });
+    const prisma = new Proxy(base, {
+      get(target, prop) {
+        if (prop === 'gameSession') {
+          return new Proxy(target.gameSession, {
+            get(sessionClient, sessionProp) {
+              if (sessionProp === 'findUnique') {
+                return async (...args: Parameters<typeof sessionClient.findUnique>) => {
+                  calls += 1;
+                  if (calls === 2) {
+                    reachedResolve();
+                    await gate;
+                  }
+                  return sessionClient.findUnique(...args);
+                };
+              }
+              const value = Reflect.get(sessionClient, sessionProp);
+              return typeof value === 'function' ? value.bind(sessionClient) : value;
+            },
+          });
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as PrismaClient;
+    return { prisma, reached: () => reached, release };
   }
 
   function runtimeAt(
@@ -187,7 +271,7 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     await expect(pending).rejects.toMatchObject({
       message: expect.stringMatching(/not accepting|deadline/i),
     });
-    const after = runtime.stateFor(room.sessionId, room.actorId);
+    const after = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
     expect(after?.phase).toBe('REVEAL');
     expect(after?.you.score).toBe(0);
     runtime.stop();
@@ -352,6 +436,246 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     runtime.stop();
   });
 
+  it('projects cancellation consistently in COUNTDOWN and hides questions', async () => {
+    const clock = { value: 0 };
+    const room = await runningRoom('PVP_SPEED', {
+      countdownMs: 10_000,
+      roundCount: 1,
+      roundDurationMs: 1_000,
+    });
+    clock.value = room.startedAt;
+    const runtime = runtimeAt(clock, undefined, 100);
+    const active = await runtime.ensureRoom(room.sessionId);
+    expect(active).not.toBeNull();
+    const socket = silentSocket('countdown-host');
+    active!.sockets.set(room.actorId, socket);
+    expect(runtime.stateFor(room.sessionId, room.actorId, socket)?.phase).toBe('COUNTDOWN');
+
+    runtime.closeRoom(room.sessionId, 'CANCELLED');
+    const cancelled = runtime.stateFor(
+      room.sessionId,
+      room.actorId,
+      socket,
+    ) as CancelledRoomState;
+    expect(cancelled).toMatchObject({
+      status: 'CANCELLED',
+      phase: 'CANCELLED',
+      question: null,
+      standings: null,
+      roundResult: null,
+      you: { actorId: room.actorId, nickname: 'Host' },
+    });
+    expect(JSON.stringify(cancelled)).not.toContain('correctChoice');
+
+    // Repeated terminal reads/cancellation must not move the retention deadline.
+    const terminalAt = active!.terminalAt;
+    runtime.closeRoom(room.sessionId, 'CANCELLED');
+    runtime.stateFor(room.sessionId, room.actorId, socket);
+    expect(active!.terminalAt).toBe(terminalAt);
+    clock.value += 50;
+    runtime.stateFor(room.sessionId, room.actorId, socket);
+    expect(active!.terminalAt).toBe(terminalAt);
+
+    clock.value += 51;
+    await runtime.sweepOnce();
+    expect(runtime.hasRoom(room.sessionId)).toBe(false);
+    expect((socket as unknown as { disconnected: boolean }).disconnected).toBe(true);
+    runtime.stop();
+  });
+
+  it('projects cancellation during QUESTION and REVEAL without leaking values', async () => {
+    for (const mode of ['PVP_SPEED', 'PVP_SCORE_RACE'] as const) {
+      const clock = { value: 0 };
+      const room = await runningRoom(
+        mode,
+        mode === 'PVP_SPEED'
+          ? { countdownMs: 0, roundCount: 1, roundDurationMs: 1_000, revealDurationMs: 500 }
+          : { countdownMs: 0, matchDurationMs: 1_000, feedbackDelayMs: 100 },
+      );
+      clock.value = room.startedAt;
+      const runtime = runtimeAt(clock);
+      const opened = await openQuestion(runtime, room.sessionId, room.actorId, clock.value);
+      const state = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
+      if (mode === 'PVP_SPEED') {
+        await runtime.answer(
+          room.sessionId,
+          room.actorId,
+          {
+            questionId: opened.questionId,
+            choice: await correctChoiceFor(state),
+            requestId: `cancel-reveal-${mode}`,
+          },
+          opened.socket,
+        );
+        clock.value = room.startedAt + 1_000;
+        await runtime.sweepOnce();
+        await opened.room!.queue;
+        expect(runtime.stateFor(room.sessionId, room.actorId)?.phase).toBe('REVEAL');
+      }
+      runtime.closeRoom(room.sessionId, 'CANCELLED');
+      const cancelled = runtime.stateFor(
+        room.sessionId,
+        room.actorId,
+        opened.socket,
+      ) as CancelledRoomState;
+      expect(cancelled.status).toBe('CANCELLED');
+      expect(cancelled.phase).toBe('CANCELLED');
+      expect(cancelled.question).toBeNull();
+      expect(cancelled.standings).toBeNull();
+      expect(cancelled.roundResult).toBeNull();
+      expect(JSON.stringify(cancelled)).not.toMatch(/correctChoice|rightValue|displayValue|"value"/);
+      runtime.stop();
+    }
+  });
+
+  it('rejects a queued command after host leave and revokes runtime authority', async () => {
+    const clock = { value: 0 };
+    const room = await runningRoom('PVP_SPEED', {
+      countdownMs: 0,
+      roundCount: 2,
+      roundDurationMs: 5_000,
+      revealDurationMs: 100,
+    });
+    clock.value = room.startedAt;
+    const runtime = runtimeAt(clock);
+    const opened = await openQuestion(runtime, room.sessionId, room.actorId, clock.value);
+    const state = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    opened.room!.queue = gate;
+    const queued = runtime.answer(
+      room.sessionId,
+      room.actorId,
+      {
+        questionId: opened.questionId,
+        choice: await correctChoiceFor(state),
+        requestId: 'queued-before-leave',
+      },
+      opened.socket,
+    );
+    await Promise.resolve();
+    runtime.closeRoom(room.sessionId, 'CANCELLED');
+    runtime.disconnectActor(room.sessionId, room.actorId);
+    release();
+
+    await expect(queued).rejects.toMatchObject({
+      message: expect.stringMatching(/attach|revoked/i),
+    });
+    expect(() => runtime.stateFor(room.sessionId, room.actorId, opened.socket)).toThrow(
+      /revoked|attach/i,
+    );
+    runtime.stop();
+  });
+
+  it('rejects an attach racing with host-leave revocation', async () => {
+    const room = await runningRoom('PVP_SPEED', {
+      countdownMs: 0,
+      roundCount: 1,
+      roundDurationMs: 5_000,
+    });
+    const delayed = delayedGameResultFindFirst(prisma);
+    const runtime = new RoomRuntime({
+      prisma: delayed.prisma,
+      finalizer: { finalize: async () => undefined },
+      now: () => room.startedAt,
+      sweepIntervalMs: 100_000,
+      retryWindowMs: 1_000,
+    });
+    const events: Array<{ event: string; payload: unknown }> = [];
+    let disconnected = false;
+    const socket: RoomSocket = {
+      id: 'attach-race',
+      emit: (event, payload) => {
+        events.push({ event, payload });
+      },
+      disconnect: () => {
+        disconnected = true;
+      },
+    };
+
+    const attaching = runtime.attach(room.sessionId, hashToken(room.hostToken), socket);
+    await delayed.reached();
+    runtime.disconnectActor(room.sessionId, room.actorId);
+    delayed.release();
+    await attaching;
+
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: 'room:error',
+          payload: expect.objectContaining({ code: 'NOT_ATTACHED' }),
+        }),
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(disconnected).toBe(true);
+    runtime.stop();
+  });
+
+  it('rejects an attach paused in room initialization when host leave wins', async () => {
+    const room = await runningRoom('PVP_SPEED', {
+      countdownMs: 0,
+      roundCount: 1,
+      roundDurationMs: 5_000,
+    });
+    const delayed = delaySecondGameSessionFindUnique(prisma);
+    const runtime = new RoomRuntime({
+      prisma: delayed.prisma,
+      finalizer: { finalize: async () => undefined },
+      now: () => room.startedAt,
+      sweepIntervalMs: 100_000,
+      retryWindowMs: 1_000,
+    });
+    const events: Array<{ event: string; payload: unknown }> = [];
+    let disconnected = false;
+    const socket: RoomSocket = {
+      id: 'attach-init-race',
+      emit: (event, payload) => {
+        events.push({ event, payload });
+      },
+      disconnect: () => {
+        disconnected = true;
+      },
+    };
+
+    const attaching = runtime.attach(
+      room.sessionId,
+      hashToken(room.hostToken),
+      socket,
+    );
+    await delayed.reached();
+    await prisma.$transaction(async (tx) => {
+      await tx.gameSession.update({
+        where: { id: room.sessionId },
+        data: { status: 'CANCELLED', finishedAt: new Date() },
+      });
+      await tx.gameResult.updateMany({
+        where: { sessionId: room.sessionId, status: 'ACTIVE' },
+        data: { status: 'ABANDONED', credentialExpiresAt: new Date() },
+      });
+    });
+    runtime.closeRoom(room.sessionId, 'CANCELLED');
+    runtime.disconnectActor(room.sessionId, room.actorId);
+    delayed.release();
+    await attaching;
+
+    expect(runtime.hasRoom(room.sessionId)).toBe(false);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          event: 'room:error',
+          payload: expect.objectContaining({ code: 'NOT_ATTACHED' }),
+        }),
+      ]),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(disconnected).toBe(true);
+    runtime.stop();
+  });
+
   it('does not let a displaced or removed socket use the receipt', async () => {
     const clock = { value: 0 };
     const room = await runningRoom('PVP_SPEED', {
@@ -399,7 +723,7 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
         { questionId: opened.questionId, choice: 'HIGHER', requestId: 'socket-owner' },
         replacement,
       ),
-    ).rejects.toMatchObject({ message: expect.stringMatching(/attach/i) });
+    ).rejects.toMatchObject({ message: expect.stringMatching(/attach|revoked/i) });
     runtime.stop();
   });
 
@@ -436,7 +760,7 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     await expect(pending).rejects.toMatchObject({
       message: expect.stringMatching(/not accepting|deadline/i),
     });
-    const after = runtime.stateFor(room.sessionId, room.actorId);
+    const after = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
     expect(after?.status).toBe('FINISHED');
     expect(after?.you.score).toBe(0);
     expect(finalized.find((row) => row.score > 0)).toBeUndefined();

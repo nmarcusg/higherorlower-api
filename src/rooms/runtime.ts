@@ -63,6 +63,21 @@ export interface ActiveRoom {
   terminalAt: number | null;
 }
 
+/** Safe terminal projection for a cancelled retained room. */
+export interface CancelledRoomState {
+  sessionId: string;
+  mode: string;
+  rulesVersion: string;
+  status: 'CANCELLED';
+  phase: 'CANCELLED';
+  stateVersion: number;
+  serverNow: number;
+  question: null;
+  standings: null;
+  roundResult: null;
+  you: { actorId: string; nickname: string };
+}
+
 const DEFAULT_TTL_MS = 7 * 86_400_000;
 
 function snapshotItems(snapshot: Prisma.JsonValue): EngineItem[] {
@@ -117,6 +132,8 @@ export class RoomRuntime {
   private readonly initializations = new Map<string, Promise<ActiveRoom | null>>();
   /** Sessions closed while their room is still loading must not be resurrected. */
   private readonly closingDuringInit = new Set<string>();
+  /** Revoked runtime authority, keyed sessionId:actorId, bounded by retryWindowMs. */
+  private readonly revokedActors = new Map<string, number>();
   private readonly lobbySockets = new Map<string, Map<string, RoomSocket>>();
   private readonly socketOwner = new WeakMap<RoomSocket, { sessionId: string; actorId: string }>();
   private timer: NodeJS.Timeout | null = null;
@@ -246,33 +263,19 @@ export class RoomRuntime {
       return;
     }
     const actorId = view.you.actorId;
+    if (this.isRevoked(sessionId, actorId)) {
+      this.failSocket(socket, new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.'));
+      return;
+    }
 
     if (view.status === 'CANCELLED' || view.status === 'FINISHED') {
-      const retained = this.rooms.get(sessionId);
-      const now = this.now();
-      if (
-        retained &&
-        retained.terminalAt !== null &&
-        now - retained.terminalAt < this.retryWindowMs
-      ) {
-        this.replaceSocket(sessionId, actorId, socket);
-        retained.sockets.set(actorId, socket);
-        this.socketOwner.set(socket, { sessionId, actorId });
-        socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state: view });
-        socket.emit('room:ended', {
-          sessionId,
-          status: view.status,
-          standings: retained.engine.standings(),
-          finishedAt: view.finishedAt,
-          serverNow: now,
-          state: view,
-        });
-        return;
-      }
-      if (retained && retained.terminalAt !== null) {
-        this.cleanupRetiredRoom(sessionId, retained, now);
-      }
-      socket.emit('room:ended', { sessionId, status: view.status, state: view });
+      if (this.attachToRetainedTerminal(sessionId, actorId, socket, view)) return;
+      const state = view.status === 'CANCELLED'
+        ? this.cancelledStateFromView(view, this.now())
+        : view;
+      socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state });
+      socket.emit('room:ended', { sessionId, status: view.status, state });
+      socket.emit('room:state', state);
       this.scheduleDisconnect(socket);
       return;
     }
@@ -304,10 +307,12 @@ export class RoomRuntime {
     this.replaceSocket(sessionId, actorId, socket);
     let room: ActiveRoom | null | undefined = this.rooms.get(sessionId);
     if (!room) {
-      // Park the socket while the room is loaded.
+      // Park the socket while the room is loaded. A leave/cancel can revoke it
+      // during this await; authority is checked again before publishing it.
       const pending = this.lobbySockets.get(sessionId) ?? new Map<string, RoomSocket>();
       pending.set(actorId, socket);
       this.lobbySockets.set(sessionId, pending);
+      this.socketOwner.set(socket, { sessionId, actorId });
       try {
         room = await this.ensureRoom(sessionId);
       } catch (err) {
@@ -316,11 +321,57 @@ export class RoomRuntime {
         return;
       }
     }
-    if (!room) {
-      socket.emit('room:ended', { sessionId, status: view.status, state: view });
+
+    if (this.isRevoked(sessionId, actorId)) {
+      this.lobbySockets.get(sessionId)?.delete(actorId);
+      this.failSocket(socket, new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.'));
+      return;
+    }
+
+    // Reauthorize after initialization: host leave/unpublish/end may have raced
+    // the room load and changed membership or lifecycle while it was suspended.
+    let currentView: Awaited<ReturnType<typeof getRoomState>>;
+    try {
+      currentView = await getRoomState(this.prisma, sessionId, tokenHash);
+    } catch (err) {
+      this.lobbySockets.get(sessionId)?.delete(actorId);
+      this.failSocket(socket, err);
+      return;
+    }
+    if (this.isRevoked(sessionId, actorId)) {
+      this.lobbySockets.get(sessionId)?.delete(actorId);
+      this.failSocket(socket, new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.'));
+      return;
+    }
+    if (currentView.status === 'CANCELLED' || currentView.status === 'FINISHED') {
+      this.lobbySockets.get(sessionId)?.delete(actorId);
+      if (this.attachToRetainedTerminal(sessionId, actorId, socket, currentView)) return;
+      socket.emit('room:ended', { sessionId, status: currentView.status, state: currentView });
       this.scheduleDisconnect(socket);
       return;
     }
+    if (currentView.status === 'FINALIZING') {
+      const retained = this.rooms.get(sessionId);
+      this.lobbySockets.get(sessionId)?.delete(actorId);
+      if (retained) {
+        retained.sockets.set(actorId, socket);
+        this.socketOwner.set(socket, { sessionId, actorId });
+        socket.emit('room:attached', { sessionId, roomCode: currentView.roomCode, state: currentView });
+        socket.emit('room:state', currentView);
+      } else {
+        socket.emit('room:state', currentView);
+        this.scheduleDisconnect(socket);
+      }
+      return;
+    }
+    if (!room) {
+      this.lobbySockets.get(sessionId)?.delete(actorId);
+      socket.emit('room:ended', { sessionId, status: currentView.status, state: currentView });
+      this.scheduleDisconnect(socket);
+      return;
+    }
+
+    this.lobbySockets.get(sessionId)?.delete(actorId);
     room.sockets.set(actorId, socket);
     this.socketOwner.set(socket, { sessionId, actorId });
     this.emitState(socket, actorId, room, this.now());
@@ -329,6 +380,57 @@ export class RoomRuntime {
       roomCode: room.roomCode,
       state: room.engine.stateFor(actorId, this.now()),
     });
+  }
+
+  private cancelledStateFromView(
+    view: Awaited<ReturnType<typeof getRoomState>>,
+    now: number,
+  ): CancelledRoomState {
+    return {
+      sessionId: view.sessionId,
+      mode: view.mode,
+      rulesVersion: view.rulesVersion,
+      status: 'CANCELLED',
+      phase: 'CANCELLED',
+      stateVersion: 0,
+      serverNow: now,
+      question: null,
+      standings: null,
+      roundResult: null,
+      you: { actorId: view.you.actorId, nickname: view.you.nickname },
+    };
+  }
+
+  private attachToRetainedTerminal(
+    sessionId: string,
+    actorId: string,
+    socket: RoomSocket,
+    view: Awaited<ReturnType<typeof getRoomState>>,
+  ): boolean {
+    const retained = this.rooms.get(sessionId);
+    const now = this.now();
+    if (!retained || retained.terminalAt === null) return false;
+    if (now - retained.terminalAt >= this.retryWindowMs) {
+      this.cleanupRetiredRoom(sessionId, retained, now);
+      return false;
+    }
+    if (this.isRevoked(sessionId, actorId)) return false;
+
+    this.replaceSocket(sessionId, actorId, socket);
+    retained.sockets.set(actorId, socket);
+    this.socketOwner.set(socket, { sessionId, actorId });
+    const state = this.stateForInternal(retained, actorId, now);
+    socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state });
+    socket.emit('room:ended', {
+      sessionId,
+      status: view.status,
+      ...(view.status === 'FINISHED' ? { standings: retained.engine.standings() } : {}),
+      finishedAt: view.finishedAt,
+      serverNow: now,
+      state,
+    });
+    socket.emit('room:state', state);
+    return true;
   }
 
   detach(socket: RoomSocket): void {
@@ -340,8 +442,9 @@ export class RoomRuntime {
     if (pending?.get(owner.actorId) === socket) pending.delete(owner.actorId);
   }
 
-  /** Disconnect a kicked/left actor and remove them from live scoring. */
+  /** Revoke runtime/socket/receipt authority immediately (leave/kick). */
   disconnectActor(sessionId: string, actorId: string): void {
+    this.revokedActors.set(this.actorKey(sessionId, actorId), this.now());
     const room = this.rooms.get(sessionId);
     if (room) {
       const socket = room.sockets.get(actorId);
@@ -349,7 +452,7 @@ export class RoomRuntime {
       room.engine.removePlayer(actorId);
       if (socket) {
         socket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
-        this.scheduleDisconnect(socket);
+        socket.disconnect(true);
       }
     }
     const pending = this.lobbySockets.get(sessionId);
@@ -357,7 +460,7 @@ export class RoomRuntime {
     if (pendingSocket) {
       pending?.delete(actorId);
       pendingSocket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
-      this.scheduleDisconnect(pendingSocket);
+      pendingSocket.disconnect(true);
     }
   }
 
@@ -374,8 +477,15 @@ export class RoomRuntime {
       // New submissions are rejected by `answer()`; receipts remain readable.
       room.terminalStatus = status;
       room.terminalAt = this.now();
-      for (const socket of room.sockets.values()) {
-        socket.emit('room:ended', { sessionId, status, final: room.engine.finalScores() });
+      const now = this.now();
+      for (const [actorId, socket] of room.sockets) {
+        try {
+          const state = this.stateForInternal(room, actorId, now);
+          socket.emit('room:ended', { sessionId, status, state, serverNow: now });
+          socket.emit('room:state', state);
+        } catch {
+          // Removed actors are disconnected separately.
+        }
       }
     }
     const pending = this.lobbySockets.get(sessionId);
@@ -411,6 +521,10 @@ export class RoomRuntime {
       throw new EngineError(409, 'ROOM_NOT_RUNNING', 'This room is not running.');
     }
     const now = this.now();
+    this.pruneRevoked(now);
+    if (this.isRevoked(sessionId, actorId)) {
+      throw new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.');
+    }
     if (room.terminalAt !== null && now - room.terminalAt >= this.retryWindowMs) {
       this.cleanupRetiredRoom(sessionId, room, now);
       throw new EngineError(409, 'ROOM_NOT_RUNNING', 'This room is not running.');
@@ -458,19 +572,50 @@ export class RoomRuntime {
     });
   }
 
-  stateFor(sessionId: string, actorId: string): EnginePublicState | ScoreRaceState | null {
+  stateFor(
+    sessionId: string,
+    actorId: string,
+    socket?: RoomSocket,
+  ): EnginePublicState | ScoreRaceState | CancelledRoomState | null {
     const room = this.rooms.get(sessionId);
     if (!room) return null;
     const now = this.now();
+    this.pruneRevoked(now);
+    if (this.isRevoked(sessionId, actorId)) {
+      throw new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.');
+    }
+    if (socket && room.sockets.get(actorId) !== socket) {
+      throw new EngineError(403, 'NOT_ATTACHED', 'This socket is no longer attached.');
+    }
     if (room.terminalAt !== null && now - room.terminalAt >= this.retryWindowMs) {
       this.cleanupRetiredRoom(sessionId, room, now);
       return null;
     }
-    try {
-      return room.engine.stateFor(actorId, now);
-    } catch {
-      return null;
+    return this.stateForInternal(room, actorId, now);
+  }
+
+  private stateForInternal(
+    room: ActiveRoom,
+    actorId: string,
+    now: number,
+  ): EnginePublicState | ScoreRaceState | CancelledRoomState {
+    if (room.terminalStatus === 'CANCELLED') {
+      const base = room.engine.stateFor(actorId, now);
+      return {
+        sessionId: room.sessionId,
+        mode: room.engine.mode,
+        rulesVersion: room.engine.rulesVersion,
+        status: 'CANCELLED',
+        phase: 'CANCELLED',
+        stateVersion: base.stateVersion,
+        serverNow: now,
+        question: null,
+        standings: null,
+        roundResult: null,
+        you: { actorId: base.you.actorId, nickname: base.you.nickname },
+      };
     }
+    return room.engine.stateFor(actorId, now);
   }
 
   async sweepOnce(): Promise<void> {
@@ -479,8 +624,24 @@ export class RoomRuntime {
       // sweep apply an old timestamp after a deadline has passed.
       void this.enqueue(room, () => this.processRoom(room, this.now())).catch(() => undefined);
     }
-    // Receipt/terminal retention is deliberately bounded.
-    this.cleanupRetired(this.now());
+    // Receipt/terminal/revocation retention is deliberately bounded.
+    const now = this.now();
+    this.cleanupRetired(now);
+    this.pruneRevoked(now);
+  }
+
+  private actorKey(sessionId: string, actorId: string): string {
+    return `${sessionId}:${actorId}`;
+  }
+
+  private isRevoked(sessionId: string, actorId: string): boolean {
+    return this.revokedActors.has(this.actorKey(sessionId, actorId));
+  }
+
+  private pruneRevoked(now: number): void {
+    for (const [key, at] of this.revokedActors) {
+      if (now - at >= this.retryWindowMs) this.revokedActors.delete(key);
+    }
   }
 
   private cleanupRetired(now: number): void {
@@ -496,6 +657,9 @@ export class RoomRuntime {
     for (const socket of room.sockets.values()) {
       socket.emit('room:closed', { sessionId, status });
       socket.disconnect(true);
+    }
+    for (const key of this.revokedActors.keys()) {
+      if (key.startsWith(`${sessionId}:`)) this.revokedActors.delete(key);
     }
     this.rooms.delete(sessionId);
   }
@@ -570,15 +734,21 @@ export class RoomRuntime {
       if (room.terminalStatus === null) room.terminalStatus = status;
       if (room.terminalAt === null) room.terminalAt = now;
       if (!alreadyTerminal) {
-        const payload = {
-          sessionId: room.sessionId,
-          status,
-          standings: room.engine.standings(),
-          finishedAt: finishedAt.toISOString(),
-          serverNow: now,
-        };
-        for (const socket of room.sockets.values()) {
-          socket.emit('room:ended', payload);
+        for (const [actorId, socket] of room.sockets) {
+          try {
+            const state = this.stateForInternal(room, actorId, now);
+            socket.emit('room:ended', {
+              sessionId: room.sessionId,
+              status,
+              ...(status === 'FINISHED' ? { standings: room.engine.standings() } : {}),
+              finishedAt: finishedAt.toISOString(),
+              serverNow: now,
+              state,
+            });
+            socket.emit('room:state', state);
+          } catch {
+            // Removed actors are disconnected separately.
+          }
         }
       }
       // Retain the terminal room/engine/receipts until the retry window expires.

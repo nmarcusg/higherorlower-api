@@ -125,8 +125,14 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
       try {
         const { id } = roomIdParamSchema.parse(req.params);
         const result = await leaveRoom(prisma, id, tokenHashOf(res));
-        if (result.isHost) roomRuntime?.closeRoom(id, 'CANCELLED');
-        else roomRuntime?.disconnectActor(id, result.actorId);
+        if (result.isHost) {
+          // Host leave cancels the room and revokes the departing host, while
+          // retaining the room/receipts for the remaining authorized players.
+          roomRuntime?.closeRoom(id, 'CANCELLED');
+          roomRuntime?.disconnectActor(id, result.actorId);
+        } else {
+          roomRuntime?.disconnectActor(id, result.actorId);
+        }
         res.json(result);
       } catch (err) {
         next(err);
