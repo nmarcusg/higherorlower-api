@@ -574,6 +574,31 @@ describe.skipIf(!hasDb)('Owner-scoped creator playset API', () => {
     expect(session.status).toBe(201);
   });
 
+  it('lets a guest play a published PUBLIC creator set but not a draft', async () => {
+    const draft = await createSet({ visibility: 'PUBLIC', items: validItems(5) });
+    const draftSession = await fetch(`${baseUrl}/api/v1/sessions`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ playsetId: draft.id, mode: 'CLASSIC' }),
+    });
+    expect(draftSession.status).toBe(404);
+
+    const set = await createSet({ visibility: 'PUBLIC', items: validItems(5) });
+    const pub = await postRequest(`${set.id}/publish`, { expectedRevision: set.revision });
+    expect(pub.status).toBe(200);
+
+    const guestDetail = await fetch(`${baseUrl}/api/v1/playsets/${set.id}`);
+    expect(guestDetail.status).toBe(200);
+    expect(await guestDetail.text()).not.toContain('"value"');
+
+    const session = await fetch(`${baseUrl}/api/v1/sessions`, {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify({ playsetId: set.id, mode: 'CLASSIC' }),
+    });
+    expect(session.status).toBe(201);
+  });
+
   it('refuses to publish a PRIVATE set with 400', async () => {
     const set = await createSet({ items: validItems(5) });
     const pub = await postRequest(`${set.id}/publish`, { expectedRevision: set.revision });

@@ -1163,6 +1163,19 @@ components:
       type: object
       additionalProperties: false
       required: [title, description, metricName, metricUnit]
+      example:
+        title: My comparison set
+        description: A small custom set.
+        metricName: Score
+        metricUnit: points
+        visibility: PUBLIC
+        items:
+          - name: Alpha
+            value: 10
+            sourceLabel: Manual entry
+          - name: Beta
+            value: 20
+            sourceLabel: Manual entry
       properties:
         title:
           type: string
@@ -1218,6 +1231,8 @@ components:
       type: object
       additionalProperties: false
       required: [expectedRevision]
+      example:
+        expectedRevision: 2
       properties:
         expectedRevision:
           type: integer
