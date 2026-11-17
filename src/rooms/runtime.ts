@@ -108,6 +108,10 @@ export class RoomRuntime {
   private readonly questionIds?: () => string;
   private readonly onFinalizeError?: (err: unknown) => void;
   private readonly rooms = new Map<string, ActiveRoom>();
+  /** One shared initialization per session; no duplicate engines per room. */
+  private readonly initializations = new Map<string, Promise<ActiveRoom | null>>();
+  /** Sessions closed while their room is still loading must not be resurrected. */
+  private readonly closingDuringInit = new Set<string>();
   private readonly lobbySockets = new Map<string, Map<string, RoomSocket>>();
   private readonly socketOwner = new WeakMap<RoomSocket, { sessionId: string; actorId: string }>();
   private timer: NodeJS.Timeout | null = null;
@@ -140,11 +144,26 @@ export class RoomRuntime {
     return this.rooms.has(sessionId);
   }
 
-  /** Load a RUNNING room into memory. Idempotent. */
+  /** Load a RUNNING room into memory. Concurrent callers share one load. */
   async ensureRoom(sessionId: string): Promise<ActiveRoom | null> {
     const existing = this.rooms.get(sessionId);
     if (existing) return existing;
 
+    const pending = this.initializations.get(sessionId);
+    if (pending) return pending;
+
+    let shared: Promise<ActiveRoom | null>;
+    shared = this.loadRoom(sessionId).finally(() => {
+      if (this.initializations.get(sessionId) === shared) {
+        this.initializations.delete(sessionId);
+      }
+      this.closingDuringInit.delete(sessionId);
+    });
+    this.initializations.set(sessionId, shared);
+    return shared;
+  }
+
+  private async loadRoom(sessionId: string): Promise<ActiveRoom | null> {
     const session = await this.prisma.gameSession.findUnique({
       where: { id: sessionId },
       include: { results: true },
@@ -170,6 +189,24 @@ export class RoomRuntime {
     const engine = session.mode === 'PVP_SCORE_RACE'
       ? new ScoreRaceEngine(engineInput)
       : new SpeedEngine(engineInput);
+
+    // A cancellation/end can commit while the database read is in flight. Re-read
+    // the lifecycle status and honor the close marker before publishing the room.
+    const current = await this.prisma.gameSession.findUnique({
+      where: { id: sessionId },
+      select: { status: true },
+    });
+    if (
+      !current ||
+      current.status !== 'RUNNING' ||
+      this.closingDuringInit.has(sessionId)
+    ) {
+      return null;
+    }
+
+    const raced = this.rooms.get(sessionId);
+    if (raced) return raced;
+
     const room: ActiveRoom = {
       sessionId,
       roomCode: session.roomCode ?? '',
@@ -285,6 +322,11 @@ export class RoomRuntime {
 
   /** Close a room after HTTP cancellation/end. */
   closeRoom(sessionId: string, status: 'CANCELLED' | 'FINISHED' = 'CANCELLED'): void {
+    if (this.initializations.has(sessionId)) {
+      // The DB lifecycle change is already committed; prevent a late load from
+      // publishing the room after this close.
+      this.closingDuringInit.add(sessionId);
+    }
     const room = this.rooms.get(sessionId);
     if (room) {
       for (const socket of room.sockets.values()) {
@@ -305,7 +347,11 @@ export class RoomRuntime {
 
   /** Best-effort shutdown: tell live sockets the process is ending. */
   closeAll(status: 'CANCELLED' | 'FINISHED' = 'CANCELLED'): void {
-    for (const sessionId of new Set([...this.rooms.keys(), ...this.lobbySockets.keys()])) {
+    for (const sessionId of new Set([
+      ...this.rooms.keys(),
+      ...this.lobbySockets.keys(),
+      ...this.initializations.keys(),
+    ])) {
       this.closeRoom(sessionId, status);
     }
   }
@@ -323,8 +369,14 @@ export class RoomRuntime {
     if (!room.sockets.has(actorId)) {
       throw new EngineError(403, 'NOT_ATTACHED', 'Attach to the room before answering.');
     }
-    const receivedAt = this.now();
-    return this.enqueue(room, () => {
+    return this.enqueue(room, async () => {
+      // Processing time is authoritative: a command queued behind other work may
+      // have crossed a question/match deadline while it waited.
+      const receivedAt = this.now();
+      await this.processRoom(room, receivedAt);
+      if (room.finalized) {
+        throw new EngineError(409, 'NOT_ACCEPTING_ANSWERS', 'The room is not accepting answers.');
+      }
       const ack = room.engine.answer({
         actorId,
         questionId: input.questionId,
@@ -347,9 +399,10 @@ export class RoomRuntime {
   }
 
   async sweepOnce(): Promise<void> {
-    const now = this.now();
     for (const room of this.rooms.values()) {
-      void this.enqueue(room, () => this.processRoom(room, now)).catch(() => undefined);
+      // Read the clock inside the queued callback; a backlog must not make a
+      // sweep apply an old timestamp after a deadline has passed.
+      void this.enqueue(room, () => this.processRoom(room, this.now())).catch(() => undefined);
     }
   }
 

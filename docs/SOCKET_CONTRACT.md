@@ -71,6 +71,8 @@ room it is `EnginePublicState`.
 
 Safe state snapshot. Sent on attach, phase transitions and resync. During a
 question the right item has no `value`/`displayValue`, and `standings` is `null`.
+`state.mode` is the actual configured mode (`PVP_SPEED`, `PVP_SPEED_STREAK`,
+`PVP_SPEED_HP` or `PVP_SCORE_RACE`); it is never inferred from the rules version.
 
 ### `round:opened`
 
@@ -127,8 +129,8 @@ saved result. Cancellation/end via HTTP emits `CANCELLED` and disconnects.
 ```
 
 Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
-`ROOM_NOT_RUNNING`, `STALE_QUESTION`, `ALREADY_ANSWERED`, `DEADLINE_PASSED`,
-`NOT_A_PLAYER`, `REMOVED_FROM_ROOM`.
+`ROOM_NOT_RUNNING`, `STALE_QUESTION`, `QUESTION_NOT_OPEN`, `ALREADY_ANSWERED`,
+`DEADLINE_PASSED`, `NOT_A_PLAYER`, `REMOVED_FROM_ROOM`.
 
 ## Presets
 
@@ -136,7 +138,7 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 | --- | --- | --- |
 | `PVP_SPEED` | `pvp-speed-1.0.0` | Shared rounds; private acceptance; shared reveal. |
 | `PVP_SCORE_RACE` | `pvp-score-race-1.0.0` | 5-minute fixed race; private independent questions; immediate private correctness; public scores only. |
-| `PVP_SPEED_STREAK` | `pvp-speed-streak-1.0.0` | Shared rounds; speed points × approved streak multiplier; streak shown at reveal. |
+| `PVP_SPEED_STREAK` | `pvp-speed-streak-1.0.1` | Shared rounds; reachable ×1.25/×1.5 streak multipliers; streak shown at reveal. |
 | `PVP_SPEED_HP` | `pvp-speed-hp-1.0.0` | Shared rounds; wrong/no answer loses HP; 0 HP eliminates; HP shown at reveal. |
 
 ### Shared-round rules (PVP_SPEED / STREAK / HP)
@@ -145,8 +147,11 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 - All active players share one pair and one `closesAt`.
 - Speed base score: `100 + floor(900 * remainingMs / roundDurationMs)`.
 - Wrong or no answer: `0` speed points.
-- Streak multipliers: ×1.25 at 3, ×1.5 at 5, ×2 at 8; wrong/timeout resets.
+- Streak multipliers: ×1.25 at 3, ×1.5 at 5; wrong/timeout resets. The ×2 tier
+  at streak 8 was unreachable in the five-round preset and was removed in
+  `pvp-speed-streak-1.0.1`.
 - HP: 100 max, 25 damage on wrong/timeout, no healing in this preset; 0 HP eliminates.
+  Messenger-rule healing is an unresolved product decision, not implemented.
 - Standings rank by total points; tied scores share a rank.
 - Correctness, right value, per-round deltas, streak/HP changes and standings are
   revealed only after the deadline closes.

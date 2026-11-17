@@ -13,7 +13,7 @@
 - Lobby expiry and host cancellation.
 - Reconnect with the same token restores the same `actorId` without a second
   membership.
-- A room freezes the published playset content revision at creation.
+- Creation validates eligibility; `start` revalidates and freezes the current published playset revision in one transaction. Later creator edits do not alter an active snapshot.
 - Safe room state: no snapshot, token hashes or numeric comparison values.
 
 ## 2. Data model
@@ -94,7 +94,7 @@ revoked credential → end (30 total checks).
 - [x] Leave/kick credential revocation.
 - [x] Reconnect restores the same participant.
 - [x] Lobby expiry (lazy + sweep).
-- [x] Content revision frozen at room creation.
+- [x] Content revision validated and frozen atomically at room start.
 - [x] Safe payloads and updated OpenAPI/Postman/README.
 - [x] Full test suite and local deployed verifier pass.
 - [ ] Socket.IO live rounds — Pass 6.

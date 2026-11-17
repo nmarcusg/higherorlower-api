@@ -2,6 +2,12 @@
 
 **Review date:** 17 November 2026
 
+> **Correction (post-review):** the original `pvp-speed-streak-1.0.0` preset
+> advertised an unreachable ×2/streak-8 tier. It was corrected to
+> `pvp-speed-streak-1.0.1` with ×1.25 at 3 and ×1.5 at 5. The HP healing proposal
+> remains an unresolved product decision and is still not implemented. See
+> [`09-correction-pass-de96197.md`](09-correction-pass-de96197.md).
+
 ## Result
 
 Pass 7 is **complete locally**: score race, streak and HP presets have separate

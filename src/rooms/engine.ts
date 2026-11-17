@@ -82,9 +82,11 @@ export interface StandingsEntry {
   eliminated: boolean;
 }
 
+export type SharedEngineMode = 'PVP_SPEED' | 'PVP_SPEED_STREAK' | 'PVP_SPEED_HP';
+
 export interface EnginePublicState {
   sessionId: string;
-  mode: 'PVP_SPEED';
+  mode: SharedEngineMode;
   rulesVersion: string;
   status: 'RUNNING' | 'FINISHED';
   phase: EnginePhase;
@@ -184,7 +186,7 @@ function clampInt(value: number, min: number, max: number): number {
 export class SpeedEngine {
   readonly sessionId: string;
   readonly rulesVersion: string;
-  readonly mode = 'PVP_SPEED' as const;
+  readonly mode: SharedEngineMode;
 
   private readonly settings: EngineSettings;
   private readonly items: EngineItem[];
@@ -224,6 +226,10 @@ export class SpeedEngine {
 
     this.sessionId = input.sessionId;
     this.rulesVersion = input.rulesVersion;
+    this.mode =
+      input.settings.mode === 'PVP_SPEED_STREAK' || input.settings.mode === 'PVP_SPEED_HP'
+        ? input.settings.mode
+        : 'PVP_SPEED';
     this.items = input.items;
     this.random = input.random ?? Math.random;
     this.questionIds = input.questionIds ?? randomUUID;

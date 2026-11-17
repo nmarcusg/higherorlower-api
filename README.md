@@ -225,7 +225,9 @@ verified `creatorId` (plus an IPv6-safe IP component).
 movie rating/date/gross, game rating/player count/date, YouTube subscribers,
 Twitch followers, and music album count/monthly listeners/release date.
 Definitions live in `src/catalog/definitions.ts`; refresh freshness/status lives
-in the `categories` table.
+in the `categories` table. **Eleven catalog IDs are not eleven real-data playable
+categories**: five have TMDB/SteamSpy adapters, while RAWG/YouTube/Twitch/Spotify
+and music monthly listeners remain explicit backlog or unavailable.
 
 - `SUPPORTED` — playable real content, adapter and provider credentials present,
   and the last refresh did not fail.
@@ -242,8 +244,10 @@ and public previews never include numeric values.
 ## Guest rooms
 
 `POST /api/v1/rooms` lets a guest host any eligible published playset (PUBLIC or
-direct-link UNLISTED) without an account. The lobby freezes the playset content
-revision and returns a one-time opaque game token.
+direct-link UNLISTED) without an account. Creation validates eligibility and
+returns a one-time opaque game token. `start` revalidates publication/visibility
+and atomically freezes the current content revision; creator edits after a
+successful start do not alter the active snapshot.
 
 - Room codes use a 6-character unambiguous alphabet and are unique.
 - Lobby capacity is 2–8; the host counts as a player.
@@ -267,10 +271,13 @@ revision and returns a one-time opaque game token.
   and standings are withheld until the synchronized reveal.
 - `PVP_SCORE_RACE`: fixed 5-minute race, private independent questions, +1 per
   correct, 0 for wrong, equal feedback delay; public scores only.
-- `PVP_SPEED_STREAK`: `PVP_SPEED` timing with ×1.25/×1.5/×2 multipliers at
-  streaks 3/5/8; wrong/timeout resets.
+- `PVP_SPEED_STREAK` (`pvp-speed-streak-1.0.1`): `PVP_SPEED` timing with
+  ×1.25/×1.5 multipliers at streaks 3/5; wrong/timeout resets. The original ×2
+  tier at streak 8 was unreachable in a five-round match and was removed.
 - `PVP_SPEED_HP`: `PVP_SPEED` timing with 100 HP and 25 damage on wrong/timeout;
-  0 HP eliminates. No healing in this preset.
+  0 HP eliminates. No healing in this preset. The Messenger proposal for
+  correct-answer healing remains an unresolved product decision; no attacks or
+  powerups are implemented.
 - Each preset has a separate mode ID and rules version; Classic/Time Attack are
   unchanged.
 - Results are saved atomically: one transaction finalizes the session and every

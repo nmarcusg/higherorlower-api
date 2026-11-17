@@ -246,6 +246,11 @@ export class ScoreRaceEngine {
   }): ScoreRaceAck {
     const player = this.players.get(input.actorId);
     if (!player) throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
+    // Receipts are checked before lifecycle/deadline state so a retry never
+    // awards a second point even if the match/question has since advanced.
+    const receiptKey = `${input.questionId}:${input.requestId}`;
+    const cached = player.receipts.get(receiptKey);
+    if (cached) return cached;
     if (this.phaseValue !== 'QUESTION' || !player.question) {
       throw new EngineError(409, 'NOT_ACCEPTING_ANSWERS', 'The race is not accepting answers.');
     }
@@ -258,9 +263,6 @@ export class ScoreRaceEngine {
     if (input.receivedAt < player.question.openedAt) {
       throw new EngineError(409, 'QUESTION_NOT_OPEN', 'This question is not open yet.');
     }
-    const receiptKey = `${input.questionId}:${input.requestId}`;
-    const cached = player.receipts.get(receiptKey);
-    if (cached) return cached;
     if (player.feedbackUntil !== null) {
       throw new EngineError(409, 'ALREADY_ANSWERED', 'You already answered this question.');
     }

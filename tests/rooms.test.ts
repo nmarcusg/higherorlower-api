@@ -37,6 +37,7 @@ interface RoomState {
   roomCode: string;
   status: string;
   phase: string;
+  mode: string;
   you: { actorId: string; nickname: string; isHost: boolean };
   players: Array<{ actorId: string; nickname: string; status: string; isHost: boolean }>;
   capacity: { minPlayers: number; maxPlayers: number; current: number };
@@ -188,10 +189,20 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
       const body = (await res.json()) as RoomCreateResponse & {
         state: RoomState & { settings: { rulesVersion: string; mode: string } };
       };
+      const expectedRules: Record<string, string> = {
+        PVP_SPEED: 'pvp-speed-1.0.0',
+        PVP_SCORE_RACE: 'pvp-score-race-1.0.0',
+        PVP_SPEED_STREAK: 'pvp-speed-streak-1.0.1',
+        PVP_SPEED_HP: 'pvp-speed-hp-1.0.0',
+      };
+      expect(body.state.mode).toBe(mode);
       expect(body.state.settings.mode).toBe(mode);
-      expect(body.state.settings.rulesVersion).toContain(
-        mode === 'PVP_SPEED' ? 'pvp-speed-1.0.0' : mode.toLowerCase().replace(/_/g, '-'),
-      );
+      expect(body.state.settings.rulesVersion).toBe(expectedRules[mode]);
+      const persisted = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: body.sessionId },
+      });
+      expect(persisted.mode).toBe(mode);
+      expect(persisted.rulesVersion).toBe(expectedRules[mode]);
     }
 
     const privateRoom = await post('/api/v1/rooms', {

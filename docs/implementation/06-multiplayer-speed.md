@@ -50,7 +50,7 @@ all players answered early.
 
 - One in-memory `ActiveRoom` per live session; all commands/timers serialized by a
   per-room Promise queue.
-- Loads the frozen snapshot and ACTIVE players from PostgreSQL.
+- Loads the snapshot frozen at room start and the ACTIVE players from PostgreSQL.
 - 100 ms sweep; publishes `round:opened`, `round:reveal`,
   `standings:updated`, `room:state`.
 - On FINISHED: sets DB `FINALIZING`, runs one transaction that sets `FINISHED`

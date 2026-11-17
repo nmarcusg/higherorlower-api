@@ -5,13 +5,16 @@ import {
   type EnginePublicState,
 } from '../src/rooms/engine';
 import { ScoreRaceEngine } from '../src/rooms/score-race-engine';
+import { readRoomSettings } from '../src/rooms/service';
 import {
   PVP_SCORE_RACE_PRESET,
   PVP_SPEED_HP_PRESET,
   PVP_SPEED_PRESET,
   PVP_SPEED_STREAK_PRESET,
   presetForMode,
+  type RoomSettings,
 } from '../src/rooms/presets';
+import type { Prisma } from '@prisma/client';
 
 const ITEMS = [
   { id: 'a', name: 'Alpha', value: 10, displayValue: '10', imageUrl: null },
@@ -24,7 +27,7 @@ const PLAYERS = [
   { actorId: 'guest', nickname: 'Guest' },
 ];
 
-function speed(settings: typeof PVP_SPEED_PRESET) {
+function speed(settings: RoomSettings) {
   let n = 0;
   const sequence = [0, 0.5, 0.1, 0.9, 0.2, 0.7, 0.3, 0.6, 0.4, 0.8];
   return new SpeedEngine({
@@ -53,7 +56,7 @@ describe('multiplayer presets', () => {
   it('uses separate mode IDs and rules versions', () => {
     expect(presetForMode('PVP_SPEED').rulesVersion).toBe('pvp-speed-1.0.0');
     expect(presetForMode('PVP_SCORE_RACE').rulesVersion).toBe('pvp-score-race-1.0.0');
-    expect(presetForMode('PVP_SPEED_STREAK').rulesVersion).toBe('pvp-speed-streak-1.0.0');
+    expect(presetForMode('PVP_SPEED_STREAK').rulesVersion).toBe('pvp-speed-streak-1.0.1');
     expect(presetForMode('PVP_SPEED_HP').rulesVersion).toBe('pvp-speed-hp-1.0.0');
     expect(new Set([
       presetForMode('PVP_SPEED').rulesVersion,
@@ -66,11 +69,40 @@ describe('multiplayer presets', () => {
     expect(PVP_SPEED_STREAK_PRESET.streakThresholds).toEqual([
       { atStreak: 3, multiplier: 1.25 },
       { atStreak: 5, multiplier: 1.5 },
-      { atStreak: 8, multiplier: 2 },
     ]);
     expect(PVP_SPEED_HP_PRESET.maxHp).toBe(100);
     expect(PVP_SPEED_HP_PRESET.wrongDamage).toBe(25);
     expect(PVP_SPEED_HP_PRESET.healPerCorrect).toBe(0);
+  });
+});
+
+describe('frozen rules compatibility', () => {
+  it('does not reinterpret an existing streak session with the corrected preset', () => {
+    const legacy = {
+      ...PVP_SPEED_STREAK_PRESET,
+      rulesVersion: 'pvp-speed-streak-1.0.0',
+      streakThresholds: [
+        { atStreak: 3, multiplier: 1.25 },
+        { atStreak: 5, multiplier: 1.5 },
+        { atStreak: 8, multiplier: 2 },
+      ],
+    };
+    const read = readRoomSettings({ settings: legacy as unknown as Prisma.JsonValue });
+    expect(read.rulesVersion).toBe('pvp-speed-streak-1.0.0');
+    expect(read.streakThresholds).toContainEqual({ atStreak: 8, multiplier: 2 });
+  });
+});
+
+describe('shared mode identity', () => {
+  it('carries the configured shared mode into serialized state', () => {
+    for (const mode of ['PVP_SPEED', 'PVP_SPEED_STREAK', 'PVP_SPEED_HP'] as const) {
+      const settings = presetForMode(mode);
+      const engine = speed({ ...settings, countdownMs: 0, roundCount: 2 });
+      engine.sweep(0);
+      const state = engine.stateFor('host', 0);
+      expect(state.mode).toBe(mode);
+      expect(state.rulesVersion).toBe(settings.rulesVersion);
+    }
   });
 });
 
@@ -144,6 +176,17 @@ describe('PVP_SCORE_RACE', () => {
     ]);
     expect(engine.stateFor('host', 200).question?.id).not.toBe(host.question?.id);
     expect(engine.stateFor('guest', 200).question?.id).toBe(guest.question?.id);
+
+    // A retry of the previous question's request remains idempotent after advance.
+    const retried = engine.answer({
+      actorId: 'host',
+      questionId: host.question!.id,
+      choice: hostCorrect,
+      requestId: 'h1',
+      receivedAt: 300,
+    });
+    expect(retried).toEqual(ack);
+    expect(engine.stateFor('host', 300).you.score).toBe(1);
   });
 
   it('finishes at the fixed match deadline and saves scores', () => {
@@ -179,45 +222,138 @@ describe('PVP_SCORE_RACE', () => {
 });
 
 describe('PVP_SPEED_STREAK', () => {
-  it('applies the approved streak multiplier and resets on a miss', () => {
+  function streakEngine() {
     const engine = speed({
       ...PVP_SPEED_STREAK_PRESET,
       countdownMs: 0,
-      roundCount: 3,
       roundDurationMs: 1_000,
       revealDurationMs: 100,
     });
     engine.sweep(0);
-    const timing = [
-      { answerAt: 250, revealAt: 1_000 },
-      { answerAt: 1_350, revealAt: 2_100 },
-      { answerAt: 2_450, revealAt: 3_200 },
-    ];
+    return engine;
+  }
+
+  const timing = [
+    { answerAt: 250, revealAt: 1_000 },
+    { answerAt: 1_350, revealAt: 2_100 },
+    { answerAt: 2_450, revealAt: 3_200 },
+    { answerAt: 3_550, revealAt: 4_300 },
+    { answerAt: 4_650, revealAt: 5_400 },
+  ];
+
+  it('exercises the shipped five-round preset thresholds and idempotent answers', () => {
+    const engine = streakEngine();
+    const expectedPoints = [775, 775, 968, 968, 1_162];
     timing.forEach((slot, index) => {
       const state = engine.stateFor('host', slot.answerAt);
       expect(state.phase).toBe('QUESTION');
-      engine.answer({
+      const ack = engine.answer({
         actorId: 'host',
         questionId: state.question!.id,
         choice: correctChoiceFor(state),
         requestId: `h${index + 1}`,
         receivedAt: slot.answerAt,
       });
+      if (index === 0) {
+        const retry = engine.answer({
+          actorId: 'host',
+          questionId: state.question!.id,
+          choice: correctChoiceFor(state),
+          requestId: 'h1',
+          receivedAt: slot.answerAt + 1,
+        });
+        expect(retry).toEqual(ack);
+        expect(() =>
+          engine.answer({
+            actorId: 'host',
+            questionId: state.question!.id,
+            choice: correctChoiceFor(state),
+            requestId: 'h1-second',
+            receivedAt: slot.answerAt + 2,
+          }),
+        ).toThrow(/already answered/i);
+      }
       engine.sweep(slot.revealAt);
       const revealed = engine.stateFor('host', slot.revealAt);
       expect(revealed.you.streak).toBe(index + 1);
-      if (index === 0) expect(revealed.you.pointsThisRound).toBe(775);
-      if (index === 1) expect(revealed.you.pointsThisRound).toBe(775);
-      if (index === 2) expect(revealed.you.pointsThisRound).toBe(968);
-      if (index < 2) engine.sweep(slot.revealAt + 100);
+      expect(revealed.you.maxStreak).toBe(index + 1);
+      expect(revealed.you.pointsThisRound).toBe(expectedPoints[index]);
+      if (index < timing.length - 1) engine.sweep(slot.revealAt + 100);
     });
-    engine.sweep(3_300);
-    const final = engine.stateFor('host', 3_300);
+    engine.sweep(5_500);
+    const final = engine.stateFor('host', 5_500);
     expect(final.phase).toBe('FINISHED');
-    expect(final.you.maxStreak).toBe(3);
-    expect(final.you.score).toBe(2_518);
-    const scores = engine.finalScores();
-    expect(scores[0]).toMatchObject({ actorId: 'host', maxStreak: 3 });
+    expect(final.you.maxStreak).toBe(5);
+    expect(final.you.score).toBe(4_648);
+    expect(engine.finalScores()[0]).toMatchObject({ actorId: 'host', maxStreak: 5 });
+  });
+
+  it('resets the streak after a wrong answer', () => {
+    const engine = streakEngine();
+    let state = engine.stateFor('host', 250);
+    engine.answer({
+      actorId: 'host',
+      questionId: state.question!.id,
+      choice: correctChoiceFor(state),
+      requestId: 'w1',
+      receivedAt: 250,
+    });
+    engine.sweep(1_000);
+    engine.sweep(1_100);
+    state = engine.stateFor('host', 1_350);
+    const wrong = correctChoiceFor(state) === 'HIGHER' ? 'LOWER' : 'HIGHER';
+    engine.answer({
+      actorId: 'host',
+      questionId: state.question!.id,
+      choice: wrong,
+      requestId: 'w2',
+      receivedAt: 1_350,
+    });
+    engine.sweep(2_100);
+    expect(engine.stateFor('host', 2_100).you.streak).toBe(0);
+    engine.sweep(2_200);
+    state = engine.stateFor('host', 2_450);
+    engine.answer({
+      actorId: 'host',
+      questionId: state.question!.id,
+      choice: correctChoiceFor(state),
+      requestId: 'w3',
+      receivedAt: 2_450,
+    });
+    engine.sweep(3_200);
+    const after = engine.stateFor('host', 3_200);
+    expect(after.you.streak).toBe(1);
+    expect(after.you.pointsThisRound).toBe(775);
+  });
+
+  it('resets the streak after an unanswered timeout', () => {
+    const engine = streakEngine();
+    let state = engine.stateFor('host', 250);
+    engine.answer({
+      actorId: 'host',
+      questionId: state.question!.id,
+      choice: correctChoiceFor(state),
+      requestId: 't1',
+      receivedAt: 250,
+    });
+    engine.sweep(1_000);
+    engine.sweep(1_100);
+    // Round 2 is deliberately unanswered.
+    engine.sweep(2_100);
+    expect(engine.stateFor('host', 2_100).you.streak).toBe(0);
+    engine.sweep(2_200);
+    state = engine.stateFor('host', 2_450);
+    engine.answer({
+      actorId: 'host',
+      questionId: state.question!.id,
+      choice: correctChoiceFor(state),
+      requestId: 't3',
+      receivedAt: 2_450,
+    });
+    engine.sweep(3_200);
+    const after = engine.stateFor('host', 3_200);
+    expect(after.you.streak).toBe(1);
+    expect(after.you.pointsThisRound).toBe(775);
   });
 });
 

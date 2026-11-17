@@ -1,8 +1,9 @@
 # Higher or Lower Backend — Delivery Roadmap
 
-**Status:** all eight passes implemented and locally verified on 17 November 2026.
-The only open external item is Render deployment verification + the multi-client
-runner from a network-enabled machine. See `08-review.md`.
+**Status:** all eight passes implemented and locally verified, then hardened by
+the focused correction pass on 17 November 2026. Hosted acceptance remains open:
+Render was unreachable from the implementation environment. See
+[`09-correction-pass-de96197.md`](09-correction-pass-de96197.md).
 
 This roadmap replaces the delivery ordering in
 [`higher_lower_backend_implementation_plan_v4.md`](../higher_lower_backend_implementation_plan_v4.md)
@@ -81,7 +82,7 @@ Pass 1 does not need these, but Pass 6 cannot start without them:
 
 Pass 6/7 froze these defaults and tests:
 PVP_SPEED 5×15s / speed formula; PVP_SCORE_RACE 5 min / +1 / private progression;
-PVP_SPEED_STREAK ×1.25/×1.5/×2 at 3/5/8; PVP_SPEED_HP 100 HP / 25 damage / no heal.
+PVP_SPEED_STREAK ×1.25/×1.5 at 3/5 (rules 1.0.1; unreachable ×2/streak-8 tier removed); PVP_SPEED_HP 100 HP / 25 damage / no heal (healing remains unresolved).
 
 ## Document map
 

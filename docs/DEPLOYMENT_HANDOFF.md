@@ -159,6 +159,13 @@ disposable/staging database first to confirm counts.
 | Creator playable content | 5–200 items, ≥2 distinct values |
 | Room code | 6 chars from an unambiguous alphabet; unique |
 
+Rules-version corrections: `PVP_SPEED_STREAK` is `pvp-speed-streak-1.0.1`
+(×1.25 at streak 3, ×1.5 at 5; the unreachable ×2/streak-8 tier was removed).
+`PVP_SPEED_HP` remains the documented no-heal preset; the Messenger healing
+proposal is an unresolved product decision. The 11 catalog IDs are not 11
+real-data playable categories; TMDB/SteamSpy adapters are implemented and the
+rest are backlog/unavailable.
+
 Capacity, expiry, concurrency and kick/leave rules are enforced by the room
 service and row locks; see the room tests.
 

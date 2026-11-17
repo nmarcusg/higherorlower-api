@@ -78,12 +78,14 @@ export const PVP_SCORE_RACE_PRESET: RoomSettings = Object.freeze({
 export const PVP_SPEED_STREAK_PRESET: RoomSettings = Object.freeze({
   ...BASE,
   mode: 'PVP_SPEED_STREAK',
-  rulesVersion: 'pvp-speed-streak-1.0.0',
+  // Correction: the original preset advertised a ×2 tier at streak 8, but the
+  // five-round match can never reach it. Keep the five-round length and the
+  // reachable thresholds only.
+  rulesVersion: 'pvp-speed-streak-1.0.1',
   scoringMode: 'streak',
   streakThresholds: [
     { atStreak: 3, multiplier: 1.25 },
     { atStreak: 5, multiplier: 1.5 },
-    { atStreak: 8, multiplier: 2 },
   ],
 });
 

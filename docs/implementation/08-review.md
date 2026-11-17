@@ -2,6 +2,12 @@
 
 **Review date:** 17 November 2026
 
+> **Correction (post-review):** room runtime initialization, queue-time scoring,
+> mode identity, streak rules, and start-time snapshot validation were hardened.
+> Current evidence is in
+> [`09-correction-pass-de96197.md`](09-correction-pass-de96197.md). Hosted
+> acceptance remains unverified.
+
 ## Result
 
 Pass 8 is **complete locally**. The deployment runbook, contracts, cleanup,

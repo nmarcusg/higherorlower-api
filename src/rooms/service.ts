@@ -2,7 +2,7 @@ import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { ApiError } from '../middleware/error-handler';
 import { hashToken } from '../middleware/game-auth';
-import { loadSessionContent } from '../playsets/service';
+import { loadSessionContent, type SessionContent } from '../playsets/service';
 import {
   isRoomMode,
   LOBBY_TTL_MS,
@@ -202,6 +202,63 @@ async function lockSessionByCode(tx: Tx, code: string): Promise<string | null> {
   return rows[0]?.id ?? null;
 }
 
+/**
+ * Lock and read the playset that will be frozen at start.
+ *
+ * The row lock serializes this read against creator edits/unpublish/archive. The
+ * playset metadata and its items are read inside the same start transaction, so
+ * the snapshot is one consistent revision.
+ */
+async function loadStartContent(tx: Tx, playsetId: string): Promise<SessionContent> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "playsets"
+    WHERE "id" = ${playsetId}
+      AND "status" = 'PUBLISHED'
+      AND "visibility" IN ('PUBLIC', 'UNLISTED')
+    FOR UPDATE
+  `;
+  if (!rows[0]) {
+    throw ApiError.conflict(
+      'This playset is no longer available for guest rooms.',
+      'ROOM_CONTENT_UNAVAILABLE',
+    );
+  }
+  const row = await tx.playset.findUnique({
+    where: { id: playsetId },
+    include: { items: { orderBy: { sortOrder: 'asc' } } },
+  });
+  if (!row) {
+    throw ApiError.conflict(
+      'This playset is no longer available for guest rooms.',
+      'ROOM_CONTENT_UNAVAILABLE',
+    );
+  }
+  const items = row.items.map((item) => ({
+    id: item.id,
+    name: item.name,
+    value: Number(item.value),
+    displayValue: item.displayValue,
+    imageUrl: item.imageUrl,
+    sourceLabel: item.sourceLabel,
+    sourceYear: item.sourceYear,
+  }));
+  if (items.length < 2 || new Set(items.map((item) => item.value)).size < 2) {
+    throw ApiError.conflict(
+      'This playset no longer has at least two distinct values.',
+      'ROOM_CONTENT_UNAVAILABLE',
+    );
+  }
+  return {
+    playsetId: row.id,
+    title: row.title,
+    description: row.description,
+    metricName: row.metricName,
+    metricUnit: row.metricUnit,
+    revision: row.revision,
+    items,
+  };
+}
+
 async function cancelRoomInTransaction(
   tx: Tx,
   sessionId: string,
@@ -285,13 +342,17 @@ export async function createRoom(
   const nickname = input.nickname.trim();
   const credentialExpiresAt = new Date(now + ttlDays * MS_PER_DAY);
 
+  // Creation checks eligibility but does not freeze playable content. The start
+  // transaction revalidates and replaces this placeholder with the current
+  // revision/items. Numeric snapshot data is never public.
   const snapshot = {
     playsetId: content.playsetId,
     revision: content.revision,
     title: content.title,
     metricName: content.metricName,
     metricUnit: content.metricUnit,
-    items: content.items,
+    items: [],
+    pendingStart: true,
   } as unknown as Prisma.InputJsonValue;
 
   let roomCode = '';
@@ -458,9 +519,19 @@ export async function startRoom(
           'ROOM_NOT_ENOUGH_PLAYERS',
         );
       }
+      const content = await loadStartContent(tx, session.playsetId);
+      const snapshot = {
+        playsetId: content.playsetId,
+        revision: content.revision,
+        title: content.title,
+        description: content.description,
+        metricName: content.metricName,
+        metricUnit: content.metricUnit,
+        items: content.items,
+      } as unknown as Prisma.InputJsonValue;
       const updated = await tx.gameSession.updateMany({
         where: { id: sessionId, status: 'LOBBY' },
-        data: { status: 'RUNNING', startedAt: new Date(now) },
+        data: { status: 'RUNNING', startedAt: new Date(now), snapshot },
       });
       if (updated.count === 0) {
         throw ApiError.conflict('This room has already started.', 'ROOM_ALREADY_STARTED');

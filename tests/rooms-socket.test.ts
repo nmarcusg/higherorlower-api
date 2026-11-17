@@ -51,6 +51,8 @@ interface RoomCredential {
 
 interface EngineState {
   sessionId: string;
+  mode: string;
+  rulesVersion: string;
   status: string;
   phase: string;
   roundNumber: number;
@@ -243,6 +245,8 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
         once<EngineState>(hostSocket, 'round:opened'),
         once<EngineState>(guestSocket, 'round:opened'),
       ]);
+      expect(hostOpen.mode).toBe('PVP_SPEED');
+      expect(hostOpen.rulesVersion).toBe('pvp-speed-1.0.0');
       expect(hostOpen.question?.id).toBe(guestOpen.question?.id);
       expect(hostOpen.question?.closesAt).toBe(guestOpen.question?.closesAt);
       expect(hostOpen.question?.right).not.toHaveProperty('value');
@@ -343,6 +347,8 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
         once<EngineState>(hostSocket, 'question:advanced'),
         once<EngineState>(guestSocket, 'question:advanced'),
       ]);
+      expect(hostQuestion.mode).toBe('PVP_SCORE_RACE');
+      expect(hostQuestion.rulesVersion).toBe('pvp-score-race-1.0.0');
       expect(hostQuestion.question?.id).not.toBe(guestQuestion.question?.id);
       expect(hostQuestion.question?.right).not.toHaveProperty('value');
 
@@ -388,6 +394,27 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
     }
   }, 20_000);
 
+  it('reports streak and HP modes through live socket state', async () => {
+    for (const mode of ['PVP_SPEED_STREAK', 'PVP_SPEED_HP'] as const) {
+      const { host } = await createAndJoin(mode);
+      await shorten(host.sessionId);
+      const startRes = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
+      expect(startRes.status).toBe(200);
+      const hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+      try {
+        await once<unknown>(hostSocket, 'room:attached');
+        const opened = await once<EngineState>(hostSocket, 'round:opened');
+        expect(opened.mode).toBe(mode);
+        expect(opened.rulesVersion).toBe(
+          mode === 'PVP_SPEED_STREAK' ? 'pvp-speed-streak-1.0.1' : 'pvp-speed-hp-1.0.0',
+        );
+      } finally {
+        hostSocket.disconnect();
+        await post(`/api/v1/rooms/${host.sessionId}/end`, {}, host.gameToken);
+      }
+    }
+  }, 20_000);
+
   it('reattaches the same participant with the same token', async () => {
     const { host, guest } = await createAndJoin();
     await start(host);
@@ -401,6 +428,7 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
       const reattached = await once<{ state: EngineState }>(second, 'room:attached');
       expect(reattached.state.you.actorId).toBe(guest.state.you.actorId);
       expect(reattached.state.you.nickname).toBe('Guest');
+      expect(reattached.state.mode).toBe('PVP_SPEED');
       expect(
         await prisma.gameResult.count({
           where: { sessionId: guest.sessionId, status: 'ACTIVE' },
