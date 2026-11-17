@@ -1,0 +1,313 @@
+import type { PrismaClient } from '@prisma/client';
+import type { Env } from '../env';
+import { isSyntheticPlayset, isValidItemValue, normalizeItemName } from '../playsets/validation';
+import {
+  buildProviderDataset,
+  ProviderError,
+  type FetchLike,
+  type ProviderContext,
+  type ProviderItem,
+} from './adapters';
+import { CATEGORY_DEFINITIONS, categoryDefinition, isProviderConfigured } from './definitions';
+
+export type RefreshAction =
+  | 'created'
+  | 'updated'
+  | 'skipped'
+  | 'unavailable'
+  | 'would-create'
+  | 'would-update'
+  | 'failed';
+
+export interface RefreshOutcome {
+  categoryId: string;
+  action: RefreshAction;
+  itemCount: number;
+  duplicatesRemoved: number;
+  reason?: string;
+}
+
+export interface RefreshOptions {
+  categories: string[] | 'all';
+  dryRun?: boolean;
+  force?: boolean;
+  maxItems?: number;
+  timeoutMs?: number;
+  fetchImpl?: FetchLike;
+  now?: number;
+}
+
+export class RefreshValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RefreshValidationError';
+  }
+}
+
+const MAX_VALUE_MAGNITUDE = 1e24;
+const MAX_ITEMS = 200;
+const MIN_ITEMS = 2;
+
+interface PreparedItems {
+  items: ProviderItem[];
+  duplicatesRemoved: number;
+}
+
+/**
+ * Validate, normalize, deduplicate and bound provider items.
+ *
+ * Duplicate policy: keep the first provider-order item for the same
+ * case-insensitive name and source year. Provider order is meaningful
+ * (popularity/rank), and keeping the year preserves remakes. Invalid values or
+ * labels fail the whole category rather than silently dropping content.
+ */
+export function prepareItems(items: ProviderItem[], maxItems: number): PreparedItems {
+  if (!Number.isInteger(maxItems) || maxItems < MIN_ITEMS || maxItems > MAX_ITEMS) {
+    throw new RefreshValidationError(
+      `maxItems must be an integer between ${MIN_ITEMS} and ${MAX_ITEMS}.`,
+    );
+  }
+
+  const seen = new Set<string>();
+  const prepared: ProviderItem[] = [];
+  let duplicatesRemoved = 0;
+
+  for (const item of items) {
+    if (!isValidItemValue(item.value)) {
+      throw new RefreshValidationError('Provider returned an item without a finite numeric value.');
+    }
+    const value = Number(item.value.toFixed(6));
+    if (!Number.isFinite(value) || Math.abs(value) >= MAX_VALUE_MAGNITUDE) {
+      throw new RefreshValidationError('Provider returned an item value that is out of range.');
+    }
+    const name = normalizeItemName(item.name);
+    const sourceLabel = item.sourceLabel.trim();
+    if (!name || !sourceLabel) {
+      throw new RefreshValidationError('Provider returned an item without a usable name or source label.');
+    }
+    const sourceYear = item.sourceYear === null || item.sourceYear === undefined
+      ? null
+      : Number.isInteger(item.sourceYear) && item.sourceYear > 0 && item.sourceYear <= 9999
+        ? item.sourceYear
+        : null;
+    const key = `${name.toLowerCase()}|${sourceYear ?? ''}`;
+    if (seen.has(key)) {
+      duplicatesRemoved += 1;
+      continue;
+    }
+    seen.add(key);
+
+    prepared.push({
+      name,
+      value,
+      displayValue: item.displayValue.trim() || String(value),
+      imageUrl: item.imageUrl ?? null,
+      sourceLabel,
+      sourceYear,
+    });
+  }
+
+  const bounded = prepared.slice(0, maxItems);
+  if (bounded.length < MIN_ITEMS) {
+    throw new RefreshValidationError('Provider returned fewer than two usable items.');
+  }
+  if (new Set(bounded.map((item) => item.value)).size < 2) {
+    throw new RefreshValidationError('Provider returned fewer than two distinct values.');
+  }
+
+  return { items: bounded, duplicatesRemoved };
+}
+
+function safeRefreshError(err: unknown): string {
+  if (err instanceof ProviderError || err instanceof RefreshValidationError) {
+    return err.message.slice(0, 500);
+  }
+  return 'Provider refresh failed.';
+}
+
+async function markRefreshFailed(
+  prisma: PrismaClient,
+  categoryId: string,
+  reason: string,
+): Promise<void> {
+  try {
+    await prisma.category.update({
+      where: { id: categoryId },
+      data: { lastRefreshStatus: 'FAILED', lastRefreshError: reason },
+    });
+  } catch {
+    // The outer transaction did not run; a failed status write must not hide the
+    // original refresh failure.
+  }
+}
+
+async function refreshOne(
+  prisma: PrismaClient,
+  env: Env,
+  categoryId: string,
+  options: RefreshOptions,
+  context: ProviderContext,
+  now: number,
+): Promise<RefreshOutcome> {
+  const definition = categoryDefinition(categoryId);
+  if (!definition) {
+    return {
+      categoryId,
+      action: 'failed',
+      itemCount: 0,
+      duplicatesRemoved: 0,
+      reason: 'Unknown category id.',
+    };
+  }
+  if (definition.adapter === null) {
+    return {
+      categoryId,
+      action: 'unavailable',
+      itemCount: 0,
+      duplicatesRemoved: 0,
+      reason: definition.unsupportedReason ?? 'No provider adapter is implemented for this category.',
+    };
+  }
+  if (!isProviderConfigured(definition, env)) {
+    return {
+      categoryId,
+      action: 'unavailable',
+      itemCount: 0,
+      duplicatesRemoved: 0,
+      reason: 'Provider credentials are not configured.',
+    };
+  }
+
+  try {
+    const dataset = await buildProviderDataset(categoryId, context);
+    const prepared = prepareItems(dataset.items, options.maxItems ?? 20);
+
+    const existing = await prisma.playset.findUnique({
+      where: { id: dataset.playsetId },
+      include: { items: { select: { sourceLabel: true } } },
+    });
+
+    if (existing && !options.force && !isSyntheticPlayset(existing.items)) {
+      return {
+        categoryId,
+        action: 'skipped',
+        itemCount: prepared.items.length,
+        duplicatesRemoved: prepared.duplicatesRemoved,
+        reason: 'Existing non-synthetic playset is not overwritten without --force.',
+      };
+    }
+
+    const action: RefreshAction = options.dryRun
+      ? existing
+        ? 'would-update'
+        : 'would-create'
+      : existing
+        ? 'updated'
+        : 'created';
+
+    if (options.dryRun) {
+      return {
+        categoryId,
+        action,
+        itemCount: prepared.items.length,
+        duplicatesRemoved: prepared.duplicatesRemoved,
+      };
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.playset.upsert({
+        where: { id: dataset.playsetId },
+        create: {
+          id: dataset.playsetId,
+          creatorId: null,
+          title: dataset.title,
+          description: dataset.description,
+          metricName: dataset.metricName,
+          metricUnit: dataset.metricUnit,
+          visibility: 'PUBLIC',
+          status: 'PUBLISHED',
+          revision: 1,
+        },
+        update: {
+          title: dataset.title,
+          description: dataset.description,
+          metricName: dataset.metricName,
+          metricUnit: dataset.metricUnit,
+          status: 'PUBLISHED',
+          revision: { increment: 1 },
+        },
+      });
+      await tx.playsetItem.deleteMany({ where: { playsetId: dataset.playsetId } });
+      await tx.playsetItem.createMany({
+        data: prepared.items.map((item, index) => ({
+          playsetId: dataset.playsetId,
+          name: item.name,
+          value: item.value,
+          displayValue: item.displayValue,
+          imageUrl: item.imageUrl,
+          sourceLabel: item.sourceLabel,
+          sourceYear: item.sourceYear,
+          sortOrder: index,
+        })),
+      });
+      await tx.category.update({
+        where: { id: categoryId },
+        data: {
+          lastRefreshedAt: new Date(now),
+          lastRefreshStatus: 'SUCCEEDED',
+          lastRefreshError: null,
+        },
+      });
+    });
+
+    return {
+      categoryId,
+      action,
+      itemCount: prepared.items.length,
+      duplicatesRemoved: prepared.duplicatesRemoved,
+    };
+  } catch (err) {
+    const reason = safeRefreshError(err);
+    if (!options.dryRun) await markRefreshFailed(prisma, categoryId, reason);
+    return {
+      categoryId,
+      action: 'failed',
+      itemCount: 0,
+      duplicatesRemoved: 0,
+      reason,
+    };
+  }
+}
+
+/**
+ * Refresh selected catalog categories. Provider calls happen only here; never
+ * from session/answer/catalog-read paths.
+ */
+export async function refreshCatalog(
+  prisma: PrismaClient,
+  env: Env,
+  options: RefreshOptions,
+): Promise<RefreshOutcome[]> {
+  const ids = options.categories === 'all'
+    ? CATEGORY_DEFINITIONS.map((definition) => definition.id)
+    : options.categories;
+
+  const now = options.now ?? Date.now();
+  const fetchImpl = options.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Global fetch is not available. Node 22+ is required.');
+  }
+  const context: ProviderContext = {
+    fetch: fetchImpl,
+    timeoutMs: Math.max(1_000, options.timeoutMs ?? 15_000),
+    maxItems: Math.min(MAX_ITEMS, Math.max(MIN_ITEMS, options.maxItems ?? 20)),
+    tmdbApiKey: env.tmdbApiKey,
+    cache: new Map(),
+  };
+
+  const outcomes: RefreshOutcome[] = [];
+  for (const id of ids) {
+    outcomes.push(await refreshOne(prisma, env, id, options, context, now));
+  }
+  return outcomes;
+}

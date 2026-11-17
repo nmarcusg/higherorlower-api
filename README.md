@@ -61,16 +61,23 @@ clearly labeled `"synthetic": true` and whose items are marked
 `Synthetic offline fixture (not real data)`. These are fabricated values for
 repeatable development and tests; they must never be presented as real data.
 
-Live provider data is a **separate, explicit** command:
+Live provider data is a **separate, explicit** catalog refresh:
 
 ```bash
-npm run import:providers         # requires DATABASE_URL and TMDB_API_KEY
-npm run import:providers -- --force
+npm run catalog:list                              # show the 11 IDs/adapters
+npm run catalog:refresh -- --all --dry-run        # fetch + validate only
+npm run catalog:refresh -- --all                  # requires provider keys as needed
+npm run catalog:refresh -- --category movie-rating
+npm run catalog:refresh -- --category movie-rating --force
 ```
 
-It uses fixed provider hosts (TMDB, SteamSpy, World Bank), preserves real metric
-labels and provenance, and **refuses to overwrite an existing non-synthetic
-playset without `--force`**. Provider calls never run inside answer processing.
+`npm run import:providers` remains as an alias for `catalog:refresh --all`.
+Refresh uses fixed provider hosts (TMDB and SteamSpy in this pass), validates
+finite numeric values, deduplicates by case-insensitive name + source year,
+preserves truthful source dates, and **refuses to overwrite an existing
+non-synthetic playset without `--force`**. A failed refresh records `FAILED` on
+the category but leaves cached content untouched. Provider calls never run inside
+session creation, scoring, or catalog reads.
 
 ## Environment variables
 
@@ -113,8 +120,10 @@ secret values. Credentials are never written to git or logs.
 | `prisma:migrate` | `prisma migrate dev` (development). |
 | `prisma:deploy` | `prisma migrate deploy` (release step). |
 | `prisma:generate` | Regenerate the Prisma client. |
-| `seed:fixtures` | Idempotently upsert the four synthetic system playsets. |
-| `import:providers` | Explicit, non-overwriting live provider import. |
+| `seed:fixtures` | Idempotently upsert the four synthetic system playsets and 11 catalog rows. |
+| `catalog:list` | Print the 11 category IDs, providers and linked playsets. |
+| `catalog:refresh` | Explicit per-category or `--all` provider refresh with dry-run/force. |
+| `import:providers` | Backward-compatible alias for `catalog:refresh --all`. |
 | `verify:deployed` | Cold-start-aware deployed HTTP verification, including build identity. |
 | `verify:creator` | Optional deployed creator CRUD smoke check using a designated Supabase test account. |
 
@@ -236,6 +245,10 @@ and public previews never include numeric values.
 - **Local development** is unchanged: Docker PostgreSQL (`5433`) with `DIRECT_URL`
   equal to `DATABASE_URL`. Existing migrations are unaffected.
 - **Creator accounts:** Supabase Auth (verification described below).
+- **Catalog providers:** TMDB and SteamSpy adapters are implemented. RAWG,
+  YouTube, Twitch and Spotify keys are parsed but their adapters are not present
+  yet, so those categories are `UNAVAILABLE`. World Bank/countries is no longer a
+  catalog category.
 - **Images:** Supabase Storage is the target for playset images in a later pass; not
   implemented here.
 - Appwrite and Neon are no longer target providers. No Appwrite code or dependency
@@ -364,8 +377,8 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 ### Known limitations / missing configuration
 
 - `DATABASE_URL` is required to create migrations, seed and run the API/DB suite.
-- `TMDB_API_KEY` is required for a live `npm run import:providers`; you cannot run it
-  offline or in CI without network access.
+- `TMDB_API_KEY` is required for a live TMDB `catalog:refresh`; SteamSpy needs no
+  key. Offline/CI tests use injected fake fetches, never real provider calls.
 - No hosted-environment verification is claimed here; checks were run against the
   local Docker PostgreSQL instance only.
 - `DIRECT_URL` is required by `prisma migrate`/`prisma validate`; for local
