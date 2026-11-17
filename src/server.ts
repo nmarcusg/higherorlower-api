@@ -4,6 +4,7 @@ import { disconnectPrisma, getPrisma } from './prisma';
 import { createApp } from './app';
 import { GameRuntime } from './games/runtime';
 import { cancelOrphanedSessions, createPrismaFinalizer } from './games/service';
+import { cancelExpiredLobbies } from './rooms/service';
 
 async function main(): Promise<void> {
   const env = loadEnv();
@@ -31,6 +32,14 @@ async function main(): Promise<void> {
 
   runtime.start();
 
+  // Lobbies that never start expire without deleting their rows.
+  const lobbySweep = setInterval(() => {
+    void cancelExpiredLobbies(prisma).catch(() => {
+      logger.error({ code: 'LOBBY_SWEEP_FAILED' }, 'could not cancel expired lobbies');
+    });
+  }, 60_000);
+  lobbySweep.unref();
+
   const server = app.listen(env.port, () => {
     logger.info({ port: env.port }, 'server listening');
   });
@@ -40,6 +49,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, 'shutting down');
+    clearInterval(lobbySweep);
     runtime.stop();
     runtime.cancelAll();
     server.close(() => {

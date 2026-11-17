@@ -16,6 +16,10 @@ tags:
       Backend-owned category metadata, provider mappings, provenance, freshness
       and availability. Public previews never include numeric comparison values.
   - name: Playsets
+  - name: Rooms
+    description: >-
+      Guest room lifecycle. Create/join use no account. Member actions use the
+      opaque room game token; lifecycle state is authoritative over HTTP.
   - name: Sessions
   - name: Creator
     description: >-
@@ -123,6 +127,233 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CategoryDetail'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms:
+    post:
+      tags: [Rooms]
+      summary: Create a guest room from an eligible published playset.
+      description: >-
+        The creator (host) needs no account. The room freezes the playset content
+        revision at creation. Returns the room game token exactly once.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRoomRequest'
+      responses:
+        '201':
+          description: Room created with the host credential and safe state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomCredentialResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/join:
+    post:
+      tags: [Rooms]
+      summary: Join a lobby by room code.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRoomRequest'
+      responses:
+        '200':
+          description: Joined; returns this participant's credential and safe state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomCredentialResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: ROOM_NOT_JOINABLE, ROOM_FULL or ROOM_EXPIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}:
+    get:
+      tags: [Rooms]
+      summary: Safe room state for the authenticated participant.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Room state; no snapshot, token hash or numeric values.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomState'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}/results:
+    get:
+      tags: [Rooms]
+      summary: Safe room results for a participant.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Current or terminal room results.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomResults'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}/start:
+    post:
+      tags: [Rooms]
+      summary: Host starts the room.
+      description: >-
+        Requires at least two active players. Concurrent start/join commands are
+        serialized on the session row; a second start returns 409.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Room is RUNNING.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomState'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: ROOM_NOT_ENOUGH_PLAYERS, ROOM_ALREADY_STARTED or ROOM_EXPIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}/leave:
+    post:
+      tags: [Rooms]
+      summary: Leave the room.
+      description: >-
+        Leaving revokes this participant's credential. A host leaving cancels the
+        room; remaining participants keep valid read credentials.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Left; host leave also cancels the room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomLeaveResult'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}/kick:
+    post:
+      tags: [Rooms]
+      summary: Host removes a participant.
+      description: >-
+        Cannot target the host. The kicked participant's credential is revoked
+        immediately and capacity is freed.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KickRoomPlayerRequest'
+      responses:
+        '200':
+          description: Updated room state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomState'
+        '400':
+          description: CANNOT_KICK_HOST.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}/end:
+    post:
+      tags: [Rooms]
+      summary: Host ends/cancels the room.
+      description: Idempotent for a terminal room. Rows are retained.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Terminal room state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomState'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
         '429':
@@ -602,6 +833,14 @@ components:
       schema:
         type: string
         pattern: '^[a-z0-9][a-z0-9-]{0,63}$'
+    RoomId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
     SessionId:
       name: id
       in: path
@@ -761,6 +1000,234 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CategorySummary'
+
+    RoomMode:
+      type: string
+      enum: [PVP_SPEED]
+
+    RoomStatus:
+      type: string
+      enum: [LOBBY, RUNNING, CANCELLED, FINISHED]
+
+    RoomSettings:
+      type: object
+      additionalProperties: false
+      required:
+        [mode, rulesVersion, minPlayers, maxPlayers, lobbyTtlMs, hostGraceMs,
+         countdownMs, roundCount, roundDurationMs, revealDurationMs]
+      properties:
+        mode:
+          $ref: '#/components/schemas/RoomMode'
+        rulesVersion:
+          type: string
+        minPlayers:
+          type: integer
+        maxPlayers:
+          type: integer
+        lobbyTtlMs:
+          type: integer
+        hostGraceMs:
+          type: integer
+        countdownMs:
+          type: integer
+        roundCount:
+          type: integer
+        roundDurationMs:
+          type: integer
+        revealDurationMs:
+          type: integer
+
+    RoomPlayer:
+      type: object
+      required: [actorId, nickname, isHost, status, score, eliminated, joinedAt]
+      properties:
+        actorId:
+          type: string
+        nickname:
+          type: string
+        isHost:
+          type: boolean
+        status:
+          type: string
+          enum: [ACTIVE, FINALIZED, ABANDONED]
+        score:
+          type: integer
+        eliminated:
+          type: boolean
+        joinedAt:
+          type: string
+          format: date-time
+
+    RoomState:
+      type: object
+      description: Safe room state. Never includes the snapshot, token hashes or numeric values.
+      required:
+        [sessionId, roomCode, status, phase, mode, rulesVersion, playsetId,
+         hostActorId, you, players, capacity, settings, createdAt, startedAt,
+         finishedAt, expiresAt, serverNow]
+      properties:
+        sessionId:
+          type: string
+        roomCode:
+          type: string
+          pattern: '^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$'
+        status:
+          $ref: '#/components/schemas/RoomStatus'
+        phase:
+          $ref: '#/components/schemas/RoomStatus'
+        mode:
+          $ref: '#/components/schemas/RoomMode'
+        rulesVersion:
+          type: string
+        playsetId:
+          type: string
+        hostActorId:
+          type: string
+        you:
+          type: object
+          required: [actorId, nickname, isHost]
+          properties:
+            actorId:
+              type: string
+            nickname:
+              type: string
+            isHost:
+              type: boolean
+        players:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoomPlayer'
+        capacity:
+          type: object
+          required: [minPlayers, maxPlayers, current]
+          properties:
+            minPlayers:
+              type: integer
+            maxPlayers:
+              type: integer
+            current:
+              type: integer
+        settings:
+          $ref: '#/components/schemas/RoomSettings'
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: [string, 'null']
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        expiresAt:
+          type: [string, 'null']
+          format: date-time
+        serverNow:
+          type: integer
+
+    CreateRoomRequest:
+      type: object
+      additionalProperties: false
+      required: [playsetId, nickname, mode]
+      example:
+        playsetId: system-movies
+        nickname: Host
+        mode: PVP_SPEED
+      properties:
+        playsetId:
+          type: string
+        nickname:
+          type: string
+          minLength: 1
+          maxLength: 24
+        mode:
+          $ref: '#/components/schemas/RoomMode'
+
+    JoinRoomRequest:
+      type: object
+      additionalProperties: false
+      required: [code, nickname]
+      example:
+        code: ABC234
+        nickname: Guest
+      properties:
+        code:
+          type: string
+          minLength: 6
+          maxLength: 6
+        nickname:
+          type: string
+          minLength: 1
+          maxLength: 24
+
+    KickRoomPlayerRequest:
+      type: object
+      additionalProperties: false
+      required: [actorId]
+      properties:
+        actorId:
+          type: string
+          format: uuid
+
+    RoomCredentialResponse:
+      type: object
+      required: [sessionId, roomCode, gameToken, state]
+      properties:
+        sessionId:
+          type: string
+        roomCode:
+          type: string
+        gameToken:
+          type: string
+          description: Opaque credential returned exactly once.
+        state:
+          $ref: '#/components/schemas/RoomState'
+
+    RoomResults:
+      type: object
+      required: [sessionId, roomCode, status, mode, finishedAt, players]
+      properties:
+        sessionId:
+          type: string
+        roomCode:
+          type: string
+        status:
+          $ref: '#/components/schemas/RoomStatus'
+        mode:
+          $ref: '#/components/schemas/RoomMode'
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        players:
+          type: array
+          items:
+            type: object
+            required: [actorId, nickname, isHost, status, score, eliminated]
+            properties:
+              actorId:
+                type: string
+              nickname:
+                type: string
+              isHost:
+                type: boolean
+              status:
+                type: string
+                enum: [ACTIVE, FINALIZED, ABANDONED]
+              score:
+                type: integer
+              eliminated:
+                type: boolean
+
+    RoomLeaveResult:
+      type: object
+      required: [sessionId, status, roomStatus]
+      properties:
+        sessionId:
+          type: string
+        status:
+          type: string
+          const: LEFT
+        roomStatus:
+          $ref: '#/components/schemas/RoomStatus'
 
     GameMode:
       type: string

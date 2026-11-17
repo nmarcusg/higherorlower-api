@@ -1,0 +1,147 @@
+import { Router } from 'express';
+import type { PrismaClient } from '@prisma/client';
+import type { Env } from '../env';
+import { requireGameToken } from '../middleware/game-auth';
+import { actorRateLimit, sessionCreateRateLimit } from '../middleware/rate-limit';
+import { ApiError } from '../middleware/error-handler';
+import {
+  createRoomSchema,
+  joinRoomSchema,
+  kickPlayerSchema,
+  roomIdParamSchema,
+} from './schemas';
+import {
+  createRoom,
+  endRoom,
+  getRoomResults,
+  getRoomState,
+  joinRoom,
+  kickPlayer,
+  leaveRoom,
+  startRoom,
+} from './service';
+
+export interface RoomsRouterDeps {
+  prisma: PrismaClient;
+  env: Env;
+}
+
+function tokenHashOf(res: { locals: Record<string, unknown> }): string {
+  const value = res.locals.gameTokenHash;
+  if (typeof value !== 'string') {
+    // requireGameToken always sets this; defensive only.
+    throw ApiError.unauthorized();
+  }
+  return value;
+}
+
+export function createRoomsRouter({ prisma, env }: RoomsRouterDeps): Router {
+  const router = Router();
+
+  router.post('/', sessionCreateRateLimit(env), async (req, res, next) => {
+    try {
+      const body = createRoomSchema.parse(req.body);
+      const result = await createRoom(prisma, body, env.gameTokenTtlDays);
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/join', sessionCreateRateLimit(env), async (req, res, next) => {
+    try {
+      const body = joinRoomSchema.parse(req.body);
+      const result = await joinRoom(prisma, body, env.gameTokenTtlDays);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get(
+    '/:id',
+    requireGameToken,
+    actorRateLimit(env, env.rateLimit.readMax),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        res.json(await getRoomState(prisma, id, tokenHashOf(res)));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.get(
+    '/:id/results',
+    requireGameToken,
+    actorRateLimit(env, env.rateLimit.readMax),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        res.json(await getRoomResults(prisma, id, tokenHashOf(res)));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:id/start',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        res.json(await startRoom(prisma, id, tokenHashOf(res)));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:id/leave',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        res.json(await leaveRoom(prisma, id, tokenHashOf(res)));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:id/kick',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        const body = kickPlayerSchema.parse(req.body);
+        res.json(await kickPlayer(prisma, id, tokenHashOf(res), body.actorId));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:id/end',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        res.json(await endRoom(prisma, id, tokenHashOf(res)));
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  return router;
+}

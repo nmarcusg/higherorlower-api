@@ -1,0 +1,640 @@
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import type { Prisma, PrismaClient } from '@prisma/client';
+import { ApiError } from '../middleware/error-handler';
+import { hashToken } from '../middleware/game-auth';
+import { loadSessionContent } from '../playsets/service';
+import {
+  LOBBY_TTL_MS,
+  presetForMode,
+  ROOM_CODE_ALPHABET,
+  ROOM_CODE_LENGTH,
+  type RoomMode,
+  type RoomSettings,
+} from './presets';
+import type { CreateRoomBody, JoinRoomBody } from './schemas';
+
+const MS_PER_DAY = 86_400_000;
+const MAX_CODE_ATTEMPTS = 6;
+
+export type RoomStatus = 'LOBBY' | 'RUNNING' | 'CANCELLED' | 'FINISHED';
+
+export interface RoomPlayerView {
+  actorId: string;
+  nickname: string;
+  isHost: boolean;
+  status: string;
+  score: number;
+  eliminated: boolean;
+  joinedAt: string;
+}
+
+export interface RoomStateView {
+  sessionId: string;
+  roomCode: string;
+  status: RoomStatus;
+  phase: RoomStatus;
+  mode: RoomMode;
+  rulesVersion: string;
+  playsetId: string;
+  hostActorId: string;
+  you: { actorId: string; nickname: string; isHost: boolean };
+  players: RoomPlayerView[];
+  capacity: { minPlayers: number; maxPlayers: number; current: number };
+  settings: RoomSettings;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  expiresAt: string | null;
+  serverNow: number;
+}
+
+export interface RoomCredentialResult {
+  sessionId: string;
+  roomCode: string;
+  gameToken: string;
+  state: RoomStateView;
+}
+
+export interface RoomResultsView {
+  sessionId: string;
+  roomCode: string;
+  status: RoomStatus;
+  mode: RoomMode;
+  finishedAt: string | null;
+  players: Array<{
+    actorId: string;
+    nickname: string;
+    isHost: boolean;
+    status: string;
+    score: number;
+    eliminated: boolean;
+  }>;
+}
+
+type SessionWithResults = Prisma.GameSessionGetPayload<{ include: { results: true } }>;
+type MembershipWithSession = Prisma.GameResultGetPayload<{
+  include: { session: { include: { results: true } } };
+}>;
+type Tx = Prisma.TransactionClient;
+
+class RoomExpiredError extends Error {
+  readonly sessionId: string;
+
+  constructor(sessionId: string) {
+    super('This room has expired.');
+    this.name = 'RoomExpiredError';
+    this.sessionId = sessionId;
+  }
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { code?: unknown }).code === 'P2002'
+  );
+}
+
+export function generateRoomCode(): string {
+  let code = '';
+  for (let index = 0; index < ROOM_CODE_LENGTH; index += 1) {
+    code += ROOM_CODE_ALPHABET[randomInt(0, ROOM_CODE_ALPHABET.length)];
+  }
+  return code;
+}
+
+function settingsOf(session: { settings: Prisma.JsonValue }): RoomSettings {
+  const raw = (session.settings ?? {}) as Partial<RoomSettings>;
+  const mode: RoomMode = raw.mode === 'PVP_SPEED' ? 'PVP_SPEED' : 'PVP_SPEED';
+  const base = presetForMode(mode);
+  return {
+    ...base,
+    ...raw,
+    mode,
+    rulesVersion: typeof raw.rulesVersion === 'string' ? raw.rulesVersion : base.rulesVersion,
+    minPlayers:
+      typeof raw.minPlayers === 'number' && raw.minPlayers >= 1
+        ? raw.minPlayers
+        : base.minPlayers,
+    maxPlayers:
+      typeof raw.maxPlayers === 'number' && raw.maxPlayers >= 2
+        ? raw.maxPlayers
+        : base.maxPlayers,
+    lobbyTtlMs:
+      typeof raw.lobbyTtlMs === 'number' && raw.lobbyTtlMs > 0
+        ? raw.lobbyTtlMs
+        : LOBBY_TTL_MS,
+  };
+}
+
+function lobbyExpiresAt(session: SessionWithResults): number {
+  return session.createdAt.getTime() + settingsOf(session).lobbyTtlMs;
+}
+
+function isLobbyExpired(session: SessionWithResults, now: number): boolean {
+  return session.status === 'LOBBY' && lobbyExpiresAt(session) <= now;
+}
+
+function buildState(
+  session: SessionWithResults,
+  membership: MembershipWithSession,
+  now: number,
+): RoomStateView {
+  const settings = settingsOf(session);
+  const active = session.results.filter((result) => result.status === 'ACTIVE');
+  const players = [...session.results]
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))
+    .map((result) => ({
+      actorId: result.actorId,
+      nickname: result.nickname,
+      isHost: result.actorId === session.hostActorId,
+      status: result.status,
+      score: result.score,
+      eliminated: result.eliminated,
+      joinedAt: result.createdAt.toISOString(),
+    }));
+  const status = session.status as RoomStatus;
+
+  return {
+    sessionId: session.id,
+    roomCode: session.roomCode ?? '',
+    status,
+    // Pass 5 has no round engine; phase mirrors lifecycle status. Pass 6 adds
+    // COUNTDOWN/QUESTION/REVEAL without changing the lifecycle fields.
+    phase: status,
+    mode: session.mode as RoomMode,
+    rulesVersion: session.rulesVersion,
+    playsetId: session.playsetId,
+    hostActorId: session.hostActorId,
+    you: {
+      actorId: membership.actorId,
+      nickname: membership.nickname,
+      isHost: membership.actorId === session.hostActorId,
+    },
+    players,
+    capacity: {
+      minPlayers: settings.minPlayers,
+      maxPlayers: settings.maxPlayers,
+      current: active.length,
+    },
+    settings,
+    createdAt: session.createdAt.toISOString(),
+    startedAt: session.startedAt ? session.startedAt.toISOString() : null,
+    finishedAt: session.finishedAt ? session.finishedAt.toISOString() : null,
+    expiresAt:
+      status === 'LOBBY' ? new Date(lobbyExpiresAt(session)).toISOString() : null,
+    serverNow: now,
+  };
+}
+
+async function lockSessionById(tx: Tx, sessionId: string): Promise<boolean> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "game_sessions" WHERE "id" = ${sessionId} FOR UPDATE
+  `;
+  return rows.length > 0;
+}
+
+async function lockSessionByCode(tx: Tx, code: string): Promise<string | null> {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id" FROM "game_sessions" WHERE "roomCode" = ${code} FOR UPDATE
+  `;
+  return rows[0]?.id ?? null;
+}
+
+async function cancelRoomInTransaction(
+  tx: Tx,
+  sessionId: string,
+  now: number,
+  revokeActorId?: string,
+): Promise<void> {
+  await tx.gameSession.updateMany({
+    where: { id: sessionId, status: { in: ['LOBBY', 'RUNNING'] } },
+    data: { status: 'CANCELLED', finishedAt: new Date(now) },
+  });
+  await tx.gameResult.updateMany({
+    where: { sessionId, status: 'ACTIVE' },
+    data: { status: 'ABANDONED', finishedAt: new Date(now) },
+  });
+  if (revokeActorId) {
+    await tx.gameResult.updateMany({
+      where: { sessionId, actorId: revokeActorId },
+      data: { credentialExpiresAt: new Date(now) },
+    });
+  }
+}
+
+async function loadMembership(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+): Promise<MembershipWithSession> {
+  const membership = await prisma.gameResult.findFirst({
+    where: { sessionId, tokenHash },
+    include: { session: { include: { results: true } } },
+  });
+  if (!membership) {
+    throw ApiError.forbidden('This game token does not belong to this room.');
+  }
+  return membership;
+}
+
+function authorizeMembership(
+  membership: MembershipWithSession,
+  now: number,
+  requireActive: boolean,
+): void {
+  if (membership.credentialExpiresAt.getTime() <= now) {
+    throw ApiError.unauthorized('This game token has expired or was revoked.');
+  }
+  const terminal =
+    membership.session.status === 'CANCELLED' || membership.session.status === 'FINISHED';
+  if ((requireActive || !terminal) && membership.status !== 'ACTIVE') {
+    throw ApiError.forbidden('This participant is no longer active in the room.');
+  }
+}
+
+function authorizeHost(membership: MembershipWithSession): void {
+  if (membership.actorId !== membership.session.hostActorId) {
+    throw ApiError.forbidden('Only the host can perform this action.');
+  }
+}
+
+async function cancelExpiredRoom(
+  prisma: PrismaClient,
+  sessionId: string,
+  now: number,
+): Promise<void> {
+  await prisma.$transaction((tx) => cancelRoomInTransaction(tx, sessionId, now));
+}
+
+export async function createRoom(
+  prisma: PrismaClient,
+  input: CreateRoomBody,
+  ttlDays: number,
+): Promise<RoomCredentialResult> {
+  const content = await loadSessionContent(prisma, input.playsetId);
+  if (!content) throw ApiError.notFound('Playset not found or not available.');
+
+  const now = Date.now();
+  const settings = presetForMode(input.mode);
+  const sessionId = randomUUID();
+  const actorId = randomUUID();
+  const gameToken = randomBytes(32).toString('hex');
+  const tokenHash = hashToken(gameToken);
+  const nickname = input.nickname.trim();
+  const credentialExpiresAt = new Date(now + ttlDays * MS_PER_DAY);
+
+  const snapshot = {
+    playsetId: content.playsetId,
+    revision: content.revision,
+    title: content.title,
+    metricName: content.metricName,
+    metricUnit: content.metricUnit,
+    items: content.items,
+  } as unknown as Prisma.InputJsonValue;
+
+  let roomCode = '';
+  for (let attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt += 1) {
+    roomCode = generateRoomCode();
+    try {
+      await prisma.$transaction([
+        prisma.gameSession.create({
+          data: {
+            id: sessionId,
+            playsetId: content.playsetId,
+            mode: input.mode,
+            kind: 'ROOM',
+            status: 'LOBBY',
+            rulesVersion: settings.rulesVersion,
+            snapshot,
+            hostActorId: actorId,
+            hostTokenHash: tokenHash,
+            credentialExpiresAt,
+            roomCode,
+            settings: settings as unknown as Prisma.InputJsonValue,
+          },
+        }),
+        prisma.gameResult.create({
+          data: {
+            sessionId,
+            actorId,
+            nickname,
+            tokenHash,
+            credentialExpiresAt,
+            status: 'ACTIVE',
+            score: 0,
+            eliminated: false,
+            finishedAt: null,
+          },
+        }),
+      ]);
+      break;
+    } catch (err) {
+      if (isUniqueViolation(err) && attempt < MAX_CODE_ATTEMPTS - 1) continue;
+      if (isUniqueViolation(err)) {
+        throw new ApiError(503, 'ROOM_CODE_UNAVAILABLE', 'Could not allocate a room code.');
+      }
+      throw err;
+    }
+  }
+
+  const state = await getRoomState(prisma, sessionId, tokenHash, now);
+  return { sessionId, roomCode, gameToken, state };
+}
+
+export async function joinRoom(
+  prisma: PrismaClient,
+  input: JoinRoomBody,
+  ttlDays: number,
+): Promise<RoomCredentialResult> {
+  const now = Date.now();
+  const code = input.code.toUpperCase();
+  const actorId = randomUUID();
+  const gameToken = randomBytes(32).toString('hex');
+  const tokenHash = hashToken(gameToken);
+  const nickname = input.nickname.trim();
+  const credentialExpiresAt = new Date(now + ttlDays * MS_PER_DAY);
+
+  let sessionId = '';
+  try {
+    sessionId = await prisma.$transaction(async (tx) => {
+      const lockedId = await lockSessionByCode(tx, code);
+      if (!lockedId) throw ApiError.notFound('Room not found.');
+      const session = await tx.gameSession.findUnique({
+        where: { id: lockedId },
+        include: { results: true },
+      });
+      if (!session) throw ApiError.notFound('Room not found.');
+      if (session.status !== 'LOBBY') {
+        throw ApiError.conflict('This room is no longer accepting players.', 'ROOM_NOT_JOINABLE');
+      }
+      if (isLobbyExpired(session, now)) throw new RoomExpiredError(session.id);
+      const settings = settingsOf(session);
+      const active = session.results.filter((result) => result.status === 'ACTIVE').length;
+      if (active >= settings.maxPlayers) {
+        throw ApiError.conflict('This room is full.', 'ROOM_FULL');
+      }
+
+      await tx.gameResult.create({
+        data: {
+          sessionId: session.id,
+          actorId,
+          nickname,
+          tokenHash,
+          credentialExpiresAt,
+          status: 'ACTIVE',
+          score: 0,
+          eliminated: false,
+          finishedAt: null,
+        },
+      });
+      return session.id;
+    });
+  } catch (err) {
+    if (err instanceof RoomExpiredError) {
+      await cancelExpiredRoom(prisma, err.sessionId, now);
+      throw ApiError.conflict('This room has expired.', 'ROOM_EXPIRED');
+    }
+    throw err;
+  }
+
+  const state = await getRoomState(prisma, sessionId, tokenHash, now);
+  return { sessionId, roomCode: state.roomCode, gameToken, state };
+}
+
+export async function getRoomState(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  now: number = Date.now(),
+): Promise<RoomStateView> {
+  let membership = await loadMembership(prisma, sessionId, tokenHash);
+  if (isLobbyExpired(membership.session, now)) {
+    await cancelExpiredRoom(prisma, sessionId, now);
+    membership = await loadMembership(prisma, sessionId, tokenHash);
+  }
+  authorizeMembership(membership, now, false);
+  return buildState(membership.session, membership, now);
+}
+
+export async function startRoom(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  now: number = Date.now(),
+): Promise<RoomStateView> {
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+      const session = await tx.gameSession.findUnique({
+        where: { id: sessionId },
+        include: { results: true },
+      });
+      if (!session) throw ApiError.notFound('Room not found.');
+      const membership = session.results.find((result) => result.tokenHash === tokenHash);
+      if (!membership) throw ApiError.forbidden('This game token does not belong to this room.');
+      if (membership.credentialExpiresAt.getTime() <= now) {
+        throw ApiError.unauthorized('This game token has expired or was revoked.');
+      }
+      if (membership.status !== 'ACTIVE') {
+        throw ApiError.forbidden('This participant is no longer active in the room.');
+      }
+      if (session.hostActorId !== membership.actorId) {
+        throw ApiError.forbidden('Only the host can start the room.');
+      }
+      if (session.status === 'RUNNING') {
+        throw ApiError.conflict('This room has already started.', 'ROOM_ALREADY_STARTED');
+      }
+      if (session.status !== 'LOBBY') {
+        throw ApiError.conflict('This room is no longer available.', 'ROOM_NOT_JOINABLE');
+      }
+      if (isLobbyExpired(session, now)) throw new RoomExpiredError(session.id);
+      const settings = settingsOf(session);
+      const active = session.results.filter((result) => result.status === 'ACTIVE').length;
+      if (active < settings.minPlayers) {
+        throw ApiError.conflict(
+          `This room needs at least ${settings.minPlayers} players.`,
+          'ROOM_NOT_ENOUGH_PLAYERS',
+        );
+      }
+      const updated = await tx.gameSession.updateMany({
+        where: { id: sessionId, status: 'LOBBY' },
+        data: { status: 'RUNNING', startedAt: new Date(now) },
+      });
+      if (updated.count === 0) {
+        throw ApiError.conflict('This room has already started.', 'ROOM_ALREADY_STARTED');
+      }
+    });
+  } catch (err) {
+    if (err instanceof RoomExpiredError) {
+      await cancelExpiredRoom(prisma, err.sessionId, now);
+      throw ApiError.conflict('This room has expired.', 'ROOM_EXPIRED');
+    }
+    throw err;
+  }
+  return getRoomState(prisma, sessionId, tokenHash, now);
+}
+
+export async function leaveRoom(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  now: number = Date.now(),
+): Promise<{ sessionId: string; status: 'LEFT'; roomStatus: RoomStatus }> {
+  const roomStatus = await prisma.$transaction(async (tx) => {
+    if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+    const session = await tx.gameSession.findUnique({
+      where: { id: sessionId },
+      include: { results: true },
+    });
+    if (!session) throw ApiError.notFound('Room not found.');
+    const membership = session.results.find((result) => result.tokenHash === tokenHash);
+    if (!membership) throw ApiError.forbidden('This game token does not belong to this room.');
+    if (membership.credentialExpiresAt.getTime() <= now) {
+      throw ApiError.unauthorized('This game token has expired or was revoked.');
+    }
+    if (membership.status !== 'ACTIVE') {
+      throw ApiError.forbidden('This participant is no longer active in the room.');
+    }
+
+    if (session.hostActorId === membership.actorId) {
+      await cancelRoomInTransaction(tx, sessionId, now, membership.actorId);
+      return 'CANCELLED' as RoomStatus;
+    }
+
+    const updated = await tx.gameResult.updateMany({
+      where: { sessionId, actorId: membership.actorId, status: 'ACTIVE' },
+      data: {
+        status: 'ABANDONED',
+        finishedAt: new Date(now),
+        credentialExpiresAt: new Date(now),
+      },
+    });
+    if (updated.count === 0) {
+      throw ApiError.notFound('Participant not found.');
+    }
+    return (session.status as RoomStatus);
+  });
+
+  return { sessionId, status: 'LEFT', roomStatus };
+}
+
+export async function kickPlayer(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  targetActorId: string,
+  now: number = Date.now(),
+): Promise<RoomStateView> {
+  await prisma.$transaction(async (tx) => {
+    if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+    const session = await tx.gameSession.findUnique({
+      where: { id: sessionId },
+      include: { results: true },
+    });
+    if (!session) throw ApiError.notFound('Room not found.');
+    const membership = session.results.find((result) => result.tokenHash === tokenHash);
+    if (!membership) throw ApiError.forbidden('This game token does not belong to this room.');
+    if (membership.credentialExpiresAt.getTime() <= now) {
+      throw ApiError.unauthorized('This game token has expired or was revoked.');
+    }
+    if (membership.status !== 'ACTIVE') {
+      throw ApiError.forbidden('This participant is no longer active in the room.');
+    }
+    if (session.hostActorId !== membership.actorId) {
+      throw ApiError.forbidden('Only the host can kick a player.');
+    }
+    if (targetActorId === session.hostActorId) {
+      throw ApiError.badRequest('The host cannot be kicked.', 'CANNOT_KICK_HOST');
+    }
+    const updated = await tx.gameResult.updateMany({
+      where: { sessionId, actorId: targetActorId, status: 'ACTIVE' },
+      data: {
+        status: 'ABANDONED',
+        finishedAt: new Date(now),
+        credentialExpiresAt: new Date(now),
+      },
+    });
+    if (updated.count === 0) {
+      throw ApiError.notFound('Participant not found.');
+    }
+  });
+
+  return getRoomState(prisma, sessionId, tokenHash, now);
+}
+
+export async function endRoom(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  now: number = Date.now(),
+): Promise<RoomStateView> {
+  await prisma.$transaction(async (tx) => {
+    if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+    const session = await tx.gameSession.findUnique({
+      where: { id: sessionId },
+      include: { results: true },
+    });
+    if (!session) throw ApiError.notFound('Room not found.');
+    const membership = session.results.find((result) => result.tokenHash === tokenHash);
+    if (!membership) throw ApiError.forbidden('This game token does not belong to this room.');
+    if (membership.credentialExpiresAt.getTime() <= now) {
+      throw ApiError.unauthorized('This game token has expired or was revoked.');
+    }
+    if (session.hostActorId !== membership.actorId) {
+      throw ApiError.forbidden('Only the host can end the room.');
+    }
+    // Terminal rooms are read-only/idempotent for the host.
+    if (session.status === 'CANCELLED' || session.status === 'FINISHED') return;
+    if (membership.status !== 'ACTIVE') {
+      throw ApiError.forbidden('This participant is no longer active in the room.');
+    }
+    await cancelRoomInTransaction(tx, sessionId, now);
+  });
+
+  return getRoomState(prisma, sessionId, tokenHash, now);
+}
+
+export async function getRoomResults(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  now: number = Date.now(),
+): Promise<RoomResultsView> {
+  const membership = await loadMembership(prisma, sessionId, tokenHash);
+  authorizeMembership(membership, now, false);
+  const session = membership.session;
+  return {
+    sessionId: session.id,
+    roomCode: session.roomCode ?? '',
+    status: session.status as RoomStatus,
+    mode: session.mode as RoomMode,
+    finishedAt: session.finishedAt ? session.finishedAt.toISOString() : null,
+    players: [...session.results]
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))
+      .map((result) => ({
+        actorId: result.actorId,
+        nickname: result.nickname,
+        isHost: result.actorId === session.hostActorId,
+        status: result.status,
+        score: result.score,
+        eliminated: result.eliminated,
+      })),
+  };
+}
+
+/** Cancel LOBBY rooms older than the fixed lobby TTL. Safe to call periodically. */
+export async function cancelExpiredLobbies(
+  prisma: PrismaClient,
+  now: number = Date.now(),
+): Promise<number> {
+  const cutoff = new Date(now - LOBBY_TTL_MS);
+  const expired = await prisma.gameSession.findMany({
+    where: { kind: 'ROOM', status: 'LOBBY', createdAt: { lt: cutoff } },
+    select: { id: true },
+  });
+  for (const session of expired) {
+    await cancelExpiredRoom(prisma, session.id, now);
+  }
+  return expired.length;
+}

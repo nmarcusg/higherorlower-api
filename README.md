@@ -134,8 +134,8 @@ Committed migrations (`prisma/migrations`) create the catalog plus four gameplay
 - `categories` — 11 stable catalog IDs, domain/value kind, metric name/unit, provider key/metric/URL, provenance, optional logical `playsetId` (**no foreign key**), refresh status/freshness, sort order. Availability is computed, not stored.
 - `playsets` — id, `creatorId` (nullable scalar, null for system sets; **no foreign key** — owner values are Supabase user ids stored as text), title, description, metricName, metricUnit, visibility (`PUBLIC|UNLISTED|PRIVATE`), status (`DRAFT|PUBLISHED|ARCHIVED`), revision, timestamps; indexes on `(visibility, status)` and `(creatorId)` (the owner index backs `GET /me/playsets`).
 - `playset_items` — id, playsetId FK, name, numeric `value`, `displayValue`, optional `imageUrl`, `sourceLabel`, optional `sourceYear`, `sortOrder`; index on `playsetId`.
-- `game_sessions` — id, playsetId FK, mode, kind (`SOLO|ROOM`), status, rulesVersion, immutable `snapshot` JSON, hostActorId, hostTokenHash, credentialExpiresAt, optional unique roomCode, `settings` JSON, timestamps, finishedAt; indexes on `playsetId` and `status`.
-- `game_results` — id, sessionId FK, actorId, optional userId, nickname, tokenHash, credentialExpiresAt, status, score, eliminated, finishedAt; **unique `(sessionId, actorId)`**; index on `sessionId`.
+- `game_sessions` — id, playsetId FK, mode (`CLASSIC|TIME_ATTACK|PVP_SPEED`), kind (`SOLO|ROOM`), status (`LOBBY|RUNNING|FINALIZING|FINISHED|CANCELLED`), rulesVersion, immutable `snapshot` JSON, hostActorId, hostTokenHash, credentialExpiresAt, optional unique roomCode, `settings` JSON, timestamps, startedAt, finishedAt; indexes on `playsetId` and `status`.
+- `game_results` — id, sessionId FK, actorId, optional userId, nickname, tokenHash, credentialExpiresAt, status, score, eliminated, finishedAt; **unique `(sessionId, actorId)`**; indexes on `sessionId` and `tokenHash`.
 
 No profiles, answers, rounds, rankings or guest-account tables.
 
@@ -148,6 +148,14 @@ No profiles, answers, rounds, rankings or guest-account tables.
 | GET | `/version` | none | Safe build identity: service, version, commit, build time, Node version, environment. No auth, `Cache-Control: no-store`. |
 | GET | `/categories` | none | All 11 backend-owned categories with provider, provenance, freshness and computed availability. |
 | GET | `/categories/:id` | none | Category metadata plus up to 5 safe preview items (no numeric values). |
+| POST | `/rooms` | none | Guest creates a lobby from an eligible published set; returns a one-time room game token. |
+| POST | `/rooms/join` | none | Join a lobby by 6-character code + nickname. |
+| GET | `/rooms/:id` | room game token | Safe room state; same token reconnects as the same participant. |
+| GET | `/rooms/:id/results` | room game token | Safe room results/standings. |
+| POST | `/rooms/:id/start` | host game token | Host starts a lobby with ≥2 active players. |
+| POST | `/rooms/:id/leave` | room game token | Leave; host leave cancels the room. |
+| POST | `/rooms/:id/kick` | host game token | Remove a participant and revoke that credential. |
+| POST | `/rooms/:id/end` | host game token | End/cancel the room; idempotent and retains rows. |
 | GET | `/playsets` | none | Published, public playset metadata, paginated (max page size 50). |
 | GET | `/playsets/:id` | none | Safe metadata + previews (no numeric answer values). |
 | POST | `/sessions` | rate-limited | Guest solo create `{playsetId, mode}` → `{sessionId, gameToken, state}`. |
@@ -226,6 +234,27 @@ Current adapters cover TMDB (rating/date/revenue) and SteamSpy (rating/player
 count). The rest are explicit `UNAVAILABLE` until their adapters are added; a
 missing provider key never breaks the API. Catalog reads never call a provider,
 and public previews never include numeric values.
+
+## Guest rooms
+
+`POST /api/v1/rooms` lets a guest host any eligible published playset (PUBLIC or
+direct-link UNLISTED) without an account. The lobby freezes the playset content
+revision and returns a one-time opaque game token.
+
+- Room codes use a 6-character unambiguous alphabet and are unique.
+- Lobby capacity is 2–8; the host counts as a player.
+- `start` requires the host and at least two active players. Join/start/leave/kick
+  commands lock the session row, so concurrent joins cannot exceed capacity and
+  concurrent starts cannot both win.
+- Unstarted lobbies expire after 30 minutes; a periodic sweep and lazy checks
+  cancel them without deleting rows.
+- The same game token reconnects as the same `actorId`; it never creates a second
+  membership.
+- Leaving or being kicked revokes that participant's credential immediately. A
+  host leave cancels the room; remaining participants keep read credentials.
+- Room state never includes the snapshot, token hashes or numeric comparison
+  values.
+- Pass 5 exposes lifecycle over HTTP. Socket.IO live rounds are the next pass.
 
 ## Providers
 

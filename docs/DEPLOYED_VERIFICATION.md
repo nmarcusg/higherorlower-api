@@ -46,6 +46,8 @@ printed, and every session it creates is deleted at the end.
 - `GET /version` returns safe build identity. When `--expect-commit` is supplied,
   the reported commit must match it; this is how a deploy is proven live.
 - `GET /categories` returns the 11 backend-owned catalog categories.
+- Guest room lifecycle: create, join by code, start with two players, reconnect the
+  same participant, kick with immediate credential revocation, and host end.
 - `GET /playsets` (expects staging content).
 - **Classic:** hidden-answer omission in the payload; correct answer (+1); reveal
   timing ≈ 1500 ms; duplicate `requestId` retry is cached (no double score);
@@ -136,7 +138,7 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
 
 | Layer | Command | Status |
 | --- | --- | --- |
-| Deployed HTTP API (Render) | `npm run verify:deployed -- --base …` | 21/21 real checks pass |
+| Deployed HTTP API (Render) | `npm run verify:deployed -- --base …` | 30 checks; local production build passes 30/30, re-run against Render |
 | Creator identity (local harness → hosted Supabase Auth) | `npm run cloud:auth` | pass (auto-created disposable user) |
 | Hosted DB (tables, migrations, RLS, grants, persistence) | `npm run test:cloud` | pass |
 | Local DB/API integration (Docker PostgreSQL) | `npm test` | pass |

@@ -12,6 +12,7 @@ import { createCatalogRouter } from './catalog/routes';
 import { createPlaysetsRouter } from './playsets/routes';
 import { createCreatorPlaysetsRouter } from './playsets/creator-routes';
 import { createGamesRouter } from './games/routes';
+import { createRoomsRouter } from './rooms/routes';
 import type { GameRuntime } from './games/runtime';
 import { buildInfo } from './build-info';
 
@@ -130,6 +131,7 @@ export function createApp({ env, prisma, runtime, verifyCreator }: AppDeps): Exp
 
   app.use('/api/v1/categories', createCatalogRouter({ prisma, env }));
   app.use('/api/v1/playsets', createPlaysetsRouter(prisma));
+  app.use('/api/v1/rooms', createRoomsRouter({ prisma, env }));
   app.use('/api/v1', createGamesRouter({ prisma, runtime, env }));
 
   app.use(notFoundHandler);

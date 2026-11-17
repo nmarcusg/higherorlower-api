@@ -1,0 +1,189 @@
+{
+  "info": {
+    "name": "Higher or Lower — Guest Rooms",
+    "description": "Guest room lifecycle over HTTP.\n\nSet baseUrl. Create + join require no account. Lifecycle requests use the opaque room game token returned by create/join. Run top-to-bottom; the collection stores host/guest tokens and actor ids as variables. No credential is stored in this file.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000/api/v1", "type": "string" },
+    { "key": "roomId", "value": "", "type": "string" },
+    { "key": "roomCode", "value": "", "type": "string" },
+    { "key": "hostToken", "value": "", "type": "secret" },
+    { "key": "guestToken", "value": "", "type": "secret" },
+    { "key": "guestActorId", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "1. Create room (guest host)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"playsetId\":\"system-movies\",\"nickname\":\"Postman Host\",\"mode\":\"PVP_SPEED\"}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/rooms"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('201 Created', function () { pm.response.to.have.status(201); });",
+              "var json = pm.response.json();",
+              "pm.test('LOBBY with host', function () {",
+              "  pm.expect(json.state.status).to.eql('LOBBY');",
+              "  pm.expect(json.state.you.isHost).to.eql(true);",
+              "});",
+              "pm.collectionVariables.set('roomId', json.sessionId);",
+              "pm.collectionVariables.set('roomCode', json.roomCode);",
+              "pm.collectionVariables.set('hostToken', json.gameToken);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Join room (guest)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"code\":\"{{roomCode}}\",\"nickname\":\"Postman Guest\"}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/rooms/join"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 Joined', function () { pm.response.to.have.status(200); });",
+              "var json = pm.response.json();",
+              "pm.test('two active players', function () { pm.expect(json.state.capacity.current).to.eql(2); });",
+              "pm.collectionVariables.set('guestToken', json.gameToken);",
+              "pm.collectionVariables.set('guestActorId', json.state.you.actorId);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Host starts room",
+      "request": {
+        "method": "POST",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{hostToken}}", "type": "string" }] },
+        "url": "{{baseUrl}}/rooms/{{roomId}}/start"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 RUNNING', function () { pm.response.to.have.status(200); });",
+              "pm.test('started', function () { pm.expect(pm.response.json().status).to.eql('RUNNING'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Guest reconnects (same participant)",
+      "request": {
+        "method": "GET",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{guestToken}}", "type": "string" }] },
+        "url": "{{baseUrl}}/rooms/{{roomId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 OK', function () { pm.response.to.have.status(200); });",
+              "var json = pm.response.json();",
+              "pm.test('same actor', function () { pm.expect(json.you.nickname).to.eql('Postman Guest'); });",
+              "pm.test('no snapshot or values', function () {",
+              "  var raw = pm.response.text();",
+              "  pm.expect(raw).to.not.include('snapshot');",
+              "  pm.expect(raw).to.not.include('\\\"value\\\"');",
+              "});"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Host kicks guest",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{hostToken}}", "type": "string" }] },
+        "body": {
+          "mode": "raw",
+          "raw": "{\"actorId\":\"{{guestActorId}}\"}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{baseUrl}}/rooms/{{roomId}}/kick"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 Kicked', function () { pm.response.to.have.status(200); });",
+              "var guest = pm.response.json().players.filter(function (p) { return p.actorId === pm.collectionVariables.get('guestActorId'); })[0];",
+              "pm.test('guest abandoned', function () { pm.expect(guest.status).to.eql('ABANDONED'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Kicked credential is revoked",
+      "request": {
+        "method": "GET",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{guestToken}}", "type": "string" }] },
+        "url": "{{baseUrl}}/rooms/{{roomId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('401 Unauthorized', function () { pm.response.to.have.status(401); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Host ends room",
+      "request": {
+        "method": "POST",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{hostToken}}", "type": "string" }] },
+        "url": "{{baseUrl}}/rooms/{{roomId}}/end"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('200 CANCELLED', function () { pm.response.to.have.status(200); });",
+              "pm.test('terminal', function () { pm.expect(pm.response.json().status).to.eql('CANCELLED'); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

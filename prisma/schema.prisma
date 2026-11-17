@@ -34,6 +34,7 @@ enum PlaysetStatus {
 enum GameMode {
   CLASSIC
   TIME_ATTACK
+  PVP_SPEED
 }
 
 enum GameKind {
@@ -42,6 +43,7 @@ enum GameKind {
 }
 
 enum GameSessionStatus {
+  LOBBY
   RUNNING
   FINALIZING
   FINISHED
@@ -157,6 +159,7 @@ model GameSession {
   settings           Json
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
+  startedAt          DateTime?
   finishedAt         DateTime?
 
   playset Playset       @relation(fields: [playsetId], references: [id], onDelete: Restrict)
@@ -185,5 +188,6 @@ model GameResult {
 
   @@unique([sessionId, actorId])
   @@index([sessionId])
+  @@index([tokenHash])
   @@map("game_results")
 }

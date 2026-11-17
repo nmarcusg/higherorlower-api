@@ -210,7 +210,71 @@ async function main() {
   else return bad('GET /playsets', 'no playable content (seed staging first)');
   const playsetId = list[0].id;
 
-  // 5. Classic flow.
+  // 5. Guest room lifecycle.
+  process.stdout.write('\n[Rooms]\n');
+  const hostRoom = await request('/api/v1/rooms', {
+    method: 'POST',
+    body: { playsetId, nickname: 'VerifyHost', mode: 'PVP_SPEED' },
+  });
+  const room = hostRoom.json ?? {};
+  if (hostRoom.status !== 201 || !room.sessionId || !room.roomCode || !room.gameToken) {
+    bad('POST /rooms', `HTTP ${hostRoom.status}`);
+  } else {
+    createdSessionIds.push(room.sessionId);
+    ok('POST /rooms', `room ${room.roomCode}`);
+    const joined = await request('/api/v1/rooms/join', {
+      method: 'POST',
+      body: { code: room.roomCode, nickname: 'VerifyGuest' },
+    });
+    joined.status === 200 && joined.json?.sessionId === room.sessionId
+      ? ok('POST /rooms/join', 'guest joined')
+      : bad('POST /rooms/join', `HTTP ${joined.status}`);
+    const guestToken = joined.json?.gameToken;
+
+    const started = await request(`/api/v1/rooms/${room.sessionId}/start`, {
+      method: 'POST',
+      token: room.gameToken,
+    });
+    started.status === 200 && started.json?.status === 'RUNNING'
+      ? ok('Room start', 'status RUNNING')
+      : bad('Room start', `HTTP ${started.status} status=${started.json?.status}`);
+
+    const guestState = guestToken
+      ? await request(`/api/v1/rooms/${room.sessionId}`, { token: guestToken })
+      : { status: 0, json: {} };
+    guestState.status === 200 && guestState.json?.you?.nickname === 'VerifyGuest'
+      ? ok('Room reconnect state', 'same guest participant')
+      : bad('Room reconnect state', `HTTP ${guestState.status}`);
+    const guestActorId = guestState.json?.you?.actorId;
+
+    const kicked = guestActorId
+      ? await request(`/api/v1/rooms/${room.sessionId}/kick`, {
+          method: 'POST',
+          token: room.gameToken,
+          body: { actorId: guestActorId },
+        })
+      : { status: 0, json: {} };
+    kicked.status === 200
+      ? ok('Room kick', 'guest removed')
+      : bad('Room kick', `HTTP ${kicked.status}`);
+
+    const revoked = guestToken
+      ? await request(`/api/v1/rooms/${room.sessionId}`, { token: guestToken })
+      : { status: 0, json: {} };
+    revoked.status === 401
+      ? ok('Kicked credential revoked', 'HTTP 401')
+      : bad('Kicked credential revoked', `HTTP ${revoked.status}`);
+
+    const ended = await request(`/api/v1/rooms/${room.sessionId}/end`, {
+      method: 'POST',
+      token: room.gameToken,
+    });
+    ended.status === 200 && ended.json?.status === 'CANCELLED'
+      ? ok('Room end', 'status CANCELLED')
+      : bad('Room end', `HTTP ${ended.status} status=${ended.json?.status}`);
+  }
+
+  // 6. Classic flow.
   process.stdout.write('\n[Classic]\n');
   const classic = await createSession(playsetId, 'CLASSIC');
   let state = classic.state;
@@ -282,13 +346,13 @@ async function main() {
       : bad('Classic results finalized', `status=${results?.status}`);
   }
 
-  // 6. Credential rejection.
+  // 7. Credential rejection.
   const noAuth = await request(`/api/v1/sessions/${classic.sessionId}`);
   noAuth.status === 401 ? ok('Missing token rejected', 'HTTP 401') : bad('Missing token rejected', `HTTP ${noAuth.status}`);
   const wrongAuth = await request(`/api/v1/sessions/${classic.sessionId}`, { token: 'a'.repeat(64) });
   wrongAuth.status === 403 ? ok('Foreign token rejected', 'HTTP 403') : bad('Foreign token rejected', `HTTP ${wrongAuth.status}`);
 
-  // 7. Time Attack flow.
+  // 8. Time Attack flow.
   process.stdout.write('\n[Time Attack]\n');
   const ta = await createSession(playsetId, 'TIME_ATTACK');
   state = ta.state;
@@ -332,7 +396,7 @@ async function main() {
       : bad('TA expiry ends the run', 'still running after 16 wrong answers');
   }
 
-  // 8. Explicit end + results.
+  // 9. Explicit end + results.
   const endS = await createSession(playsetId, 'CLASSIC');
   const ended = await request(`/api/v1/sessions/${endS.sessionId}/end`, { method: 'POST', token: endS.gameToken });
   ended.status === 200 && ended.json?.status === 'FINISHED'
@@ -349,7 +413,7 @@ async function main() {
     ? ok('Ended session results finalized')
     : bad('Ended session results finalized', `status=${endResults?.status}`);
 
-  // 9. CORS (bounded) and rate-limit headers.
+  // 10. CORS (bounded) and rate-limit headers.
   process.stdout.write('\n[Edge]\n');
   const cors = await request('/api/v1/health', { headers: { origin: 'https://not-allowed.example' } });
   cors.status === 403
