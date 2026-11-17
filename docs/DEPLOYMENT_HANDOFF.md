@@ -113,6 +113,8 @@ On boot the service calls the orphan-session cleanup:
   become `ABANDONED`.
 - Live in-memory rooms/solo engines are not recovered. Clients must read HTTP room
   state/results and, for an in-progress match, treat it as cancelled.
+- Accepted-answer receipts and terminal retry rooms are process-local. A restart
+  loses them; there is no durable replay or per-answer persistence.
 - `LOBBY` rooms are not cancelled at boot; the 60-second sweep cancels lobbies
   older than 30 minutes, and join/state checks expire them lazily.
 
@@ -156,6 +158,7 @@ disposable/staging database first to confirm counts.
 | Socket connections / events | 20 per IP / 20 per socket per second (configurable) |
 | Socket message | 16 KiB |
 | Guest token TTL | 7 days (configurable) |
+| Terminal receipt retry window | 30 seconds, in-memory (terminal sockets retained) |
 | Creator playable content | 5–200 items, ≥2 distinct values |
 | Room code | 6 chars from an unambiguous alphabet; unique |
 
@@ -167,7 +170,12 @@ real-data playable categories; TMDB/SteamSpy adapters are implemented and the
 rest are backlog/unavailable.
 
 Capacity, expiry, concurrency and kick/leave rules are enforced by the room
-service and row locks; see the room tests.
+service and row locks; see the room tests. Room start revalidates published
+PUBLIC/UNLISTED content and freezes the current revision with the RUNNING
+transition; a `409 ROOM_CONTENT_UNAVAILABLE` leaves the room in LOBBY. Accepted
+answer receipts are retained in process memory for 30 seconds after terminal;
+terminal sockets remain available for that window, then receive `room:closed`
+and disconnect. A restart loses these receipts.
 
 ## 9. Diagnostics
 

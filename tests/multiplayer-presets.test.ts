@@ -193,7 +193,7 @@ describe('PVP_SCORE_RACE', () => {
     const engine = race();
     engine.sweep(0);
     const host = engine.stateFor('host', 0);
-    engine.answer({
+    const hostAck = engine.answer({
       actorId: 'host',
       questionId: host.question!.id,
       choice: correctFor(host.question!),
@@ -214,6 +214,23 @@ describe('PVP_SCORE_RACE', () => {
     expect(events.map((event) => event.type)).toEqual(['FINISHED']);
     expect(engine.phase).toBe('FINISHED');
     expect(engine.stateFor('host', 1_200).question).toBeNull();
+    const retried = engine.answer({
+      actorId: 'host',
+      questionId: host.question!.id,
+      choice: correctFor(host.question!),
+      requestId: 'h1',
+      receivedAt: 1_300,
+    });
+    expect(retried).toEqual(hostAck);
+    expect(() =>
+      engine.answer({
+        actorId: 'host',
+        questionId: host.question!.id,
+        choice: correctFor(host.question!),
+        requestId: 'h1-new',
+        receivedAt: 1_300,
+      }),
+    ).toThrow(/not accepting/i);
     expect(engine.finalScores()).toMatchObject([
       { actorId: 'host', score: 1 },
       { actorId: 'guest', score: 0 },
@@ -384,7 +401,7 @@ describe('PVP_SPEED_HP', () => {
 
     engine.sweep(1_100);
     state = engine.stateFor('guest', 1_100);
-    engine.answer({
+    const eliminatingAck = engine.answer({
       actorId: 'guest',
       questionId: state.question!.id,
       choice: correctChoiceFor(state) === 'HIGHER' ? 'LOWER' : 'HIGHER',
@@ -394,6 +411,14 @@ describe('PVP_SPEED_HP', () => {
     engine.sweep(2_100);
     expect(engine.stateFor('guest', 2_100).you.hp).toBe(0);
     expect(engine.stateFor('guest', 2_100).you.eliminated).toBe(true);
+    const eliminatedRetry = engine.answer({
+      actorId: 'guest',
+      questionId: state.question!.id,
+      choice: 'HIGHER',
+      requestId: 'g2',
+      receivedAt: 2_200,
+    });
+    expect(eliminatedRetry).toEqual(eliminatingAck);
     engine.sweep(2_200);
     state = engine.stateFor('guest', 2_200);
     expect(() =>

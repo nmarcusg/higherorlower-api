@@ -45,6 +45,28 @@ Ack:
 - At/after the deadline → `DEADLINE_PASSED`; wrong question → `STALE_QUESTION`.
 - Error ack: `{ ok: false, error: { code, message } }` and a `room:error` event.
 
+### Receipt retry window
+
+An accepted answer receipt is retained **in memory for 30 seconds after the room
+becomes terminal** (shared finalization, score-race finalization, cancellation, or
+HP elimination does not remove it). This mirrors the solo terminal grace policy.
+
+- Retrying the identical `questionId` + `requestId` returns the original ack
+  unchanged, even after reveal, elimination, finalization or a reconnect.
+- A receipt return does not change score, HP, streak, deadlines, `stateVersion`
+  or persisted results.
+- A **new** requestId is still rejected after elimination/cancellation/finalization.
+- Kicked/left actors have their credential revoked, are removed from the engine
+  and socket map, and receive `REMOVED_FROM_ROOM`; their receipts are deleted.
+- A replaced socket is disconnected; answer commands are bound to the current
+  socket, so the displaced socket cannot replay a receipt.
+- Within the window, a terminal socket remains attached; reconnecting with the
+  same valid token reattaches and emits `room:attached` + `room:ended`.
+- After the window, the room is removed, sockets receive `room:closed` and are
+  disconnected, and retries return `ROOM_NOT_RUNNING`.
+- Receipts are per-process only. A restart loses them; there is no durable replay,
+  per-answer database row, Redis, or restart recovery.
+
 ### `room:resync`
 
 Requests the current safe state. Ack:
@@ -120,7 +142,19 @@ Only sent after a reveal.
 `status` may be `FINISHED` or `CANCELLED`. The database transaction that sets
 `FINISHED` and finalizes every active `game_results` row commits before this event.
 If finalization fails, the runtime retries on later sweeps and does not claim a
-saved result. Cancellation/end via HTTP emits `CANCELLED` and disconnects.
+saved result. Cancellation/end via HTTP emits `CANCELLED`. The socket remains
+available for the receipt retry window described above; it is not disconnected
+immediately.
+
+### `room:closed`
+
+```json
+{ "sessionId": "...", "status": "FINISHED" }
+```
+
+Sent at the end of the terminal receipt-retry window, immediately before the
+socket is disconnected. After this event a terminal receipt is no longer
+available; retries return `ROOM_NOT_RUNNING`.
 
 ### `room:error`
 

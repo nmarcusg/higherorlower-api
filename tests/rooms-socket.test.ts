@@ -66,7 +66,15 @@ interface EngineState {
     closesAt: number;
     correctChoice?: 'HIGHER' | 'LOWER';
   } | null;
-  you: { actorId: string; nickname: string; submitted: boolean };
+  you: {
+    actorId: string;
+    nickname: string;
+    submitted: boolean;
+    score?: number;
+    hp?: number;
+    streak?: number;
+    eliminated?: boolean;
+  };
   standings: Array<{ actorId: string; score: number }> | null;
   roundResult: { correctChoice: 'HIGHER' | 'LOWER'; answers: unknown[] } | null;
 }
@@ -215,6 +223,26 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
           roundCount: 0,
           roundDurationMs: 0,
           revealDurationMs: 0,
+        },
+      },
+    });
+  }
+
+  async function shortenFinal(
+    roomId: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    const session = await prisma.gameSession.findUniqueOrThrow({ where: { id: roomId } });
+    await prisma.gameSession.update({
+      where: { id: roomId },
+      data: {
+        settings: {
+          ...(session.settings as Record<string, unknown>),
+          countdownMs: 800,
+          roundCount: 1,
+          roundDurationMs: 300,
+          revealDurationMs: 500,
+          ...extra,
         },
       },
     });
@@ -412,6 +440,161 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
         hostSocket.disconnect();
         await post(`/api/v1/rooms/${host.sessionId}/end`, {}, host.gameToken);
       }
+    }
+  }, 20_000);
+
+  it('serves an accepted HP receipt after elimination, finalization and reconnect', async () => {
+    const { host, guest } = await createAndJoin('PVP_SPEED_HP');
+    await shortenFinal(host.sessionId, { maxHp: 25, wrongDamage: 25 });
+    const startRes = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
+    expect(startRes.status).toBe(200);
+
+    const hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+    const guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+    let reconnected: ClientSocket | undefined;
+    try {
+      await Promise.all([
+        once<unknown>(hostSocket, 'room:attached'),
+        once<unknown>(guestSocket, 'room:attached'),
+      ]);
+      const opened = await once<EngineState>(hostSocket, 'round:opened');
+      const correct = await correctChoice(opened);
+      const wrong = correct === 'HIGHER' ? 'LOWER' : 'HIGHER';
+      const request = {
+        questionId: opened.question!.id,
+        choice: wrong,
+        requestId: 'hp-lost-ack',
+      };
+
+      const acceptedEvent = once<Record<string, unknown>>(hostSocket, 'answer:accepted');
+      hostSocket.emit('room:answer', request);
+      const original = await acceptedEvent;
+      const reveal = await once<EngineState>(hostSocket, 'round:reveal');
+      expect(reveal.you.eliminated).toBe(true);
+      expect(reveal.you.hp).toBe(0);
+
+      const ended = once<{ status: string }>(hostSocket, 'room:ended');
+      const retry = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', request);
+      expect(retry).toMatchObject({
+        ok: true,
+        accepted: true,
+        questionId: request.questionId,
+        requestId: request.requestId,
+      });
+      const { ok: _ok, ...retryReceipt } = retry;
+      expect(retryReceipt).toEqual(original);
+
+      const resync = await emitAck<{ ok: boolean; state: EngineState }>(
+        hostSocket,
+        'room:resync',
+        {},
+      );
+      expect(resync.state.you).toMatchObject({ hp: 0, eliminated: true, score: reveal.you.score });
+
+      const newRequest = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', {
+        ...request,
+        requestId: 'hp-new-before-end',
+      });
+      expect(newRequest.ok).toBe(false);
+      expect((newRequest.error as { code: string }).code).toBe('ELIMINATED');
+
+      await ended;
+      const afterEnd = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', request);
+      expect(afterEnd).toMatchObject({ ok: true, accepted: true });
+      const { ok: _afterOk, ...afterEndReceipt } = afterEnd;
+      expect(afterEndReceipt).toEqual(original);
+
+      const newAfterEnd = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', {
+        ...request,
+        requestId: 'hp-new-after-end',
+      });
+      expect(newAfterEnd.ok).toBe(false);
+      expect((newAfterEnd.error as { code: string }).code).toBe('NOT_ACCEPTING_ANSWERS');
+
+      hostSocket.disconnect();
+      reconnected = connect(baseUrl, host.sessionId, host.gameToken);
+      const attached = await once<{ state: RoomState }>(reconnected, 'room:attached');
+      expect(attached.state.status).toBe('FINISHED');
+      const reconnectRetry = await emitAck<Record<string, unknown>>(
+        reconnected,
+        'room:answer',
+        request,
+      );
+      expect(reconnectRetry).toMatchObject({ ok: true, accepted: true });
+      const { ok: _reOk, ...reconnectReceipt } = reconnectRetry;
+      expect(reconnectReceipt).toEqual(original);
+
+      const session = await prisma.gameSession.findUniqueOrThrow({
+        where: { id: host.sessionId },
+        include: { results: true },
+      });
+      const hostResult = session.results.find((result) => result.actorId === host.state.you.actorId);
+      expect(hostResult).toMatchObject({
+        status: 'FINALIZED',
+        eliminated: true,
+        finalHp: 0,
+        score: 0,
+      });
+    } finally {
+      hostSocket.disconnect();
+      guestSocket.disconnect();
+      reconnected?.disconnect();
+    }
+  }, 20_000);
+
+  it('serves a score-race receipt after finalization and reconnect', async () => {
+    const { host, guest } = await createAndJoin('PVP_SCORE_RACE');
+    await shortenRace(host.sessionId);
+    const startRes = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken);
+    expect(startRes.status).toBe(200);
+
+    const hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+    const guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+    let reconnected: ClientSocket | undefined;
+    try {
+      await Promise.all([
+        once<unknown>(hostSocket, 'room:attached'),
+        once<unknown>(guestSocket, 'room:attached'),
+      ]);
+      const question = await once<EngineState>(hostSocket, 'question:advanced');
+      const request = {
+        questionId: question.question!.id,
+        choice: 'HIGHER',
+        requestId: 'race-lost-ack',
+      };
+      const acceptedEvent = once<Record<string, unknown>>(hostSocket, 'answer:accepted');
+      const ended = once<{ status: string }>(hostSocket, 'room:ended');
+      hostSocket.emit('room:answer', request);
+      const original = await acceptedEvent;
+      await ended;
+
+      const retry = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', request);
+      expect(retry).toMatchObject({ ok: true, accepted: true });
+      const { ok: _ok, ...retryReceipt } = retry;
+      expect(retryReceipt).toEqual(original);
+
+      const newRequest = await emitAck<Record<string, unknown>>(hostSocket, 'room:answer', {
+        ...request,
+        requestId: 'race-new-after-end',
+      });
+      expect(newRequest.ok).toBe(false);
+      expect((newRequest.error as { code: string }).code).toBe('NOT_ACCEPTING_ANSWERS');
+
+      hostSocket.disconnect();
+      reconnected = connect(baseUrl, host.sessionId, host.gameToken);
+      await once<unknown>(reconnected, 'room:attached');
+      const reconnectRetry = await emitAck<Record<string, unknown>>(
+        reconnected,
+        'room:answer',
+        request,
+      );
+      expect(reconnectRetry).toMatchObject({ ok: true, accepted: true });
+      const { ok: _reOk, ...reconnectReceipt } = reconnectRetry;
+      expect(reconnectReceipt).toEqual(original);
+    } finally {
+      hostSocket.disconnect();
+      guestSocket.disconnect();
+      reconnected?.disconnect();
     }
   }, 20_000);
 

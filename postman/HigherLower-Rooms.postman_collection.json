@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Higher or Lower — Guest Rooms",
-    "description": "Guest room lifecycle over HTTP.\n\nSet baseUrl. Create + join require no account. Lifecycle requests use the opaque room game token returned by create/join. Run top-to-bottom; the collection stores host/guest tokens and actor ids as variables. No credential is stored in this file.",
+    "description": "Guest room lifecycle over HTTP.\n\nSet baseUrl. Create + join require no account. Lifecycle requests use the opaque room game token returned by create/join. Run top-to-bottom; the collection stores host/guest tokens and actor ids as variables. No credential is stored in this file.\n\nStart contract: successful start revalidates PUBLISHED + PUBLIC/UNLISTED eligibility and usable distinct content, then freezes the current revision with the RUNNING transition. A 409 ROOM_CONTENT_UNAVAILABLE leaves the room in LOBBY.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -77,6 +77,7 @@
       "name": "3. Host starts room",
       "request": {
         "method": "POST",
+        "description": "Successful start revalidates PUBLISHED + PUBLIC/UNLISTED status and usable distinct content, then freezes the current revision with the RUNNING transition. A 409 ROOM_CONTENT_UNAVAILABLE means the set is no longer eligible and the room remains in LOBBY.",
         "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{hostToken}}", "type": "string" }] },
         "url": "{{baseUrl}}/rooms/{{roomId}}/start"
       },

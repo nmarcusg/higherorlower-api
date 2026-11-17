@@ -43,6 +43,8 @@ export interface RoomRuntimeDeps {
   finalizer: RoomFinalizer;
   credentialTtlMs?: number;
   sweepIntervalMs?: number;
+  /** In-memory receipt/terminal-room retention window. Default 30s. */
+  retryWindowMs?: number;
   now?: () => number;
   random?: () => number;
   questionIds?: () => string;
@@ -57,6 +59,8 @@ export interface ActiveRoom {
   queue: Promise<void>;
   finalizing: boolean;
   finalized: boolean;
+  terminalStatus: 'CANCELLED' | 'FINISHED' | null;
+  terminalAt: number | null;
 }
 
 const DEFAULT_TTL_MS = 7 * 86_400_000;
@@ -103,6 +107,7 @@ export class RoomRuntime {
   private readonly finalizer: RoomFinalizer;
   private readonly credentialTtlMs: number;
   private readonly sweepIntervalMs: number;
+  private readonly retryWindowMs: number;
   private readonly now: () => number;
   private readonly random?: () => number;
   private readonly questionIds?: () => string;
@@ -121,6 +126,7 @@ export class RoomRuntime {
     this.finalizer = deps.finalizer;
     this.credentialTtlMs = deps.credentialTtlMs ?? DEFAULT_TTL_MS;
     this.sweepIntervalMs = deps.sweepIntervalMs ?? 100;
+    this.retryWindowMs = deps.retryWindowMs ?? 30_000;
     this.now = deps.now ?? Date.now;
     this.random = deps.random;
     this.questionIds = deps.questionIds;
@@ -215,6 +221,8 @@ export class RoomRuntime {
       queue: Promise.resolve(),
       finalizing: false,
       finalized: false,
+      terminalStatus: null,
+      terminalAt: null,
     };
     this.rooms.set(sessionId, room);
 
@@ -240,11 +248,44 @@ export class RoomRuntime {
     const actorId = view.you.actorId;
 
     if (view.status === 'CANCELLED' || view.status === 'FINISHED') {
+      const retained = this.rooms.get(sessionId);
+      const now = this.now();
+      if (
+        retained &&
+        retained.terminalAt !== null &&
+        now - retained.terminalAt < this.retryWindowMs
+      ) {
+        this.replaceSocket(sessionId, actorId, socket);
+        retained.sockets.set(actorId, socket);
+        this.socketOwner.set(socket, { sessionId, actorId });
+        socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state: view });
+        socket.emit('room:ended', {
+          sessionId,
+          status: view.status,
+          standings: retained.engine.standings(),
+          finishedAt: view.finishedAt,
+          serverNow: now,
+          state: view,
+        });
+        return;
+      }
+      if (retained && retained.terminalAt !== null) {
+        this.cleanupRetiredRoom(sessionId, retained, now);
+      }
       socket.emit('room:ended', { sessionId, status: view.status, state: view });
       this.scheduleDisconnect(socket);
       return;
     }
     if (view.status === 'FINALIZING') {
+      const retained = this.rooms.get(sessionId);
+      if (retained) {
+        this.replaceSocket(sessionId, actorId, socket);
+        retained.sockets.set(actorId, socket);
+        this.socketOwner.set(socket, { sessionId, actorId });
+        socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state: view });
+        socket.emit('room:state', view);
+        return;
+      }
       socket.emit('room:state', view);
       this.scheduleDisconnect(socket);
       return;
@@ -328,12 +369,14 @@ export class RoomRuntime {
       this.closingDuringInit.add(sessionId);
     }
     const room = this.rooms.get(sessionId);
-    if (room) {
+    if (room && room.terminalAt === null) {
+      // Keep the terminal room and sockets for the bounded receipt-retry window.
+      // New submissions are rejected by `answer()`; receipts remain readable.
+      room.terminalStatus = status;
+      room.terminalAt = this.now();
       for (const socket of room.sockets.values()) {
         socket.emit('room:ended', { sessionId, status, final: room.engine.finalScores() });
-        this.scheduleDisconnect(socket);
       }
-      this.rooms.delete(sessionId);
     }
     const pending = this.lobbySockets.get(sessionId);
     if (pending) {
@@ -360,21 +403,43 @@ export class RoomRuntime {
     sessionId: string,
     actorId: string,
     input: { questionId: string; choice: EngineChoice; requestId: string },
+    socket: RoomSocket,
   ): Promise<AnswerAck | ScoreRaceAck> {
     let room: ActiveRoom | null | undefined = this.rooms.get(sessionId);
     if (!room) room = await this.ensureRoom(sessionId);
     if (!room) {
       throw new EngineError(409, 'ROOM_NOT_RUNNING', 'This room is not running.');
     }
-    if (!room.sockets.has(actorId)) {
+    const now = this.now();
+    if (room.terminalAt !== null && now - room.terminalAt >= this.retryWindowMs) {
+      this.cleanupRetiredRoom(sessionId, room, now);
+      throw new EngineError(409, 'ROOM_NOT_RUNNING', 'This room is not running.');
+    }
+    if (room.sockets.get(actorId) !== socket) {
       throw new EngineError(403, 'NOT_ATTACHED', 'Attach to the room before answering.');
     }
+    const cached = room.engine.receiptFor(actorId, input.questionId, input.requestId);
+    if (cached) return cached;
+    if (room.terminalStatus !== null || room.finalized) {
+      throw new EngineError(409, 'NOT_ACCEPTING_ANSWERS', 'The room is not accepting answers.');
+    }
     return this.enqueue(room, async () => {
+      // Re-check the current socket: a queued command from a replaced/removed
+      // socket must not inherit the new socket's authority.
+      if (room.sockets.get(actorId) !== socket) {
+        throw new EngineError(403, 'NOT_ATTACHED', 'Attach to the room before answering.');
+      }
       // Processing time is authoritative: a command queued behind other work may
       // have crossed a question/match deadline while it waited.
       const receivedAt = this.now();
       await this.processRoom(room, receivedAt);
-      if (room.finalized) {
+      const queuedReceipt = room.engine.receiptFor(
+        actorId,
+        input.questionId,
+        input.requestId,
+      );
+      if (queuedReceipt) return queuedReceipt;
+      if (room.terminalStatus !== null || room.finalized) {
         throw new EngineError(409, 'NOT_ACCEPTING_ANSWERS', 'The room is not accepting answers.');
       }
       const ack = room.engine.answer({
@@ -385,8 +450,8 @@ export class RoomRuntime {
         receivedAt,
       });
       if (room.engine.mode === 'PVP_SCORE_RACE') {
-        const socket = room.sockets.get(actorId);
-        if (socket) this.emitState(socket, actorId, room, receivedAt);
+        const currentSocket = room.sockets.get(actorId);
+        if (currentSocket) this.emitState(currentSocket, actorId, room, receivedAt);
         this.broadcastStandings(room, receivedAt);
       }
       return ack;
@@ -395,7 +460,17 @@ export class RoomRuntime {
 
   stateFor(sessionId: string, actorId: string): EnginePublicState | ScoreRaceState | null {
     const room = this.rooms.get(sessionId);
-    return room ? room.engine.stateFor(actorId, this.now()) : null;
+    if (!room) return null;
+    const now = this.now();
+    if (room.terminalAt !== null && now - room.terminalAt >= this.retryWindowMs) {
+      this.cleanupRetiredRoom(sessionId, room, now);
+      return null;
+    }
+    try {
+      return room.engine.stateFor(actorId, now);
+    } catch {
+      return null;
+    }
   }
 
   async sweepOnce(): Promise<void> {
@@ -404,10 +479,29 @@ export class RoomRuntime {
       // sweep apply an old timestamp after a deadline has passed.
       void this.enqueue(room, () => this.processRoom(room, this.now())).catch(() => undefined);
     }
+    // Receipt/terminal retention is deliberately bounded.
+    this.cleanupRetired(this.now());
+  }
+
+  private cleanupRetired(now: number): void {
+    for (const [sessionId, room] of this.rooms) {
+      this.cleanupRetiredRoom(sessionId, room, now);
+    }
+  }
+
+  private cleanupRetiredRoom(sessionId: string, room: ActiveRoom, now: number): void {
+    if (room.terminalAt === null || now - room.terminalAt < this.retryWindowMs) return;
+    if (this.rooms.get(sessionId) !== room) return;
+    const status = room.terminalStatus ?? 'CANCELLED';
+    for (const socket of room.sockets.values()) {
+      socket.emit('room:closed', { sessionId, status });
+      socket.disconnect(true);
+    }
+    this.rooms.delete(sessionId);
   }
 
   private async processRoom(room: ActiveRoom, now: number): Promise<void> {
-    if (room.finalized) return;
+    if (room.finalized || room.terminalStatus !== null) return;
     // A failed finalization is retried even though the engine is already FINISHED.
     if (room.engine.phase === 'FINISHED') {
       await this.finalizeRoom(room, now);
@@ -472,18 +566,22 @@ export class RoomRuntime {
         select: { status: true },
       });
       const status = session?.status === 'CANCELLED' ? 'CANCELLED' : 'FINISHED';
-      const payload = {
-        sessionId: room.sessionId,
-        status,
-        standings: room.engine.standings(),
-        finishedAt: finishedAt.toISOString(),
-        serverNow: now,
-      };
-      for (const socket of room.sockets.values()) {
-        socket.emit('room:ended', payload);
-        this.scheduleDisconnect(socket);
+      const alreadyTerminal = room.terminalAt !== null;
+      if (room.terminalStatus === null) room.terminalStatus = status;
+      if (room.terminalAt === null) room.terminalAt = now;
+      if (!alreadyTerminal) {
+        const payload = {
+          sessionId: room.sessionId,
+          status,
+          standings: room.engine.standings(),
+          finishedAt: finishedAt.toISOString(),
+          serverNow: now,
+        };
+        for (const socket of room.sockets.values()) {
+          socket.emit('room:ended', payload);
+        }
       }
-      this.rooms.delete(room.sessionId);
+      // Retain the terminal room/engine/receipts until the retry window expires.
     } catch (err) {
       room.finalizing = false;
       this.onFinalizeError?.(err);

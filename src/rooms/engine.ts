@@ -441,13 +441,12 @@ export class SpeedEngine {
     if (!player) {
       throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
     }
+    const cached = this.receiptFor(input.actorId, input.questionId, input.requestId);
+    if (cached) return cached;
     if (player.eliminated) {
       throw new EngineError(409, 'ELIMINATED', 'You have been eliminated.');
     }
     const receiptKey = `${input.questionId}:${input.requestId}`;
-    const receipts = this.receipts.get(input.actorId);
-    const cached = receipts?.get(receiptKey);
-    if (cached) return cached;
 
     const question = this.questionValue;
     if (this.phaseValue !== 'QUESTION' || !question) {
@@ -557,6 +556,11 @@ export class SpeedEngine {
       standings: revealed ? this.standings() : null,
       roundResult: revealed ? this.roundResultValue : null,
     };
+  }
+
+  /** Read-only receipt lookup; never mutates gameplay state. */
+  receiptFor(actorId: string, questionId: string, requestId: string): AnswerAck | null {
+    return this.receipts.get(actorId)?.get(`${questionId}:${requestId}`) ?? null;
   }
 
   /** Remove a kicked/left participant from future answers, standings and results. */

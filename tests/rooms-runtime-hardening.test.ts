@@ -3,15 +3,24 @@ import { PrismaClient } from '@prisma/client';
 import { hashToken } from '../src/middleware/game-auth';
 import { createRoom, joinRoom, startRoom } from '../src/rooms/service';
 import { RoomRuntime, type RoomSocket } from '../src/rooms/runtime';
+import type { EnginePublicState } from '../src/rooms/engine';
 import { seedSyntheticFixtures } from '../prisma/seed';
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 
-const silentSocket = (id: string): RoomSocket => ({
-  id,
-  emit: () => undefined,
-  disconnect: () => undefined,
-});
+const silentSocket = (id: string): RoomSocket => {
+  let disconnected = false;
+  return {
+    id,
+    emit: () => undefined,
+    disconnect: () => {
+      disconnected = true;
+    },
+    get disconnected() {
+      return disconnected;
+    },
+  } as RoomSocket & { readonly disconnected: boolean };
+};
 
 describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
   let prisma: PrismaClient;
@@ -31,7 +40,7 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
   });
 
   async function runningRoom(
-    mode: 'PVP_SPEED' | 'PVP_SCORE_RACE',
+    mode: 'PVP_SPEED' | 'PVP_SCORE_RACE' | 'PVP_SPEED_STREAK' | 'PVP_SPEED_HP',
     settings: Record<string, unknown>,
   ): Promise<{
     sessionId: string;
@@ -74,12 +83,14 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     finalizer: { finalize: (payload: { standings: Array<{ score: number }> }) => Promise<void> } = {
       finalize: async () => undefined,
     },
+    retryWindowMs = 30_000,
   ): RoomRuntime {
     return new RoomRuntime({
       prisma,
       finalizer,
       now: () => clock.value,
       sweepIntervalMs: 100_000,
+      retryWindowMs,
       random: () => 0.37,
     });
   }
@@ -89,7 +100,11 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     roomId: string,
     actorId: string,
     at: number,
-  ): Promise<{ room: Awaited<ReturnType<RoomRuntime['ensureRoom']>>; questionId: string }> {
+  ): Promise<{
+    room: Awaited<ReturnType<RoomRuntime['ensureRoom']>>;
+    questionId: string;
+    socket: RoomSocket;
+  }> {
     const room = await runtime.ensureRoom(roomId);
     expect(room).not.toBeNull();
     room!.sockets.set(actorId, silentSocket(actorId));
@@ -99,7 +114,20 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     expect(state?.phase).toBe('QUESTION');
     expect(state?.question?.id).toBeTruthy();
     void at;
-    return { room, questionId: state!.question!.id };
+    return {
+      room,
+      questionId: state!.question!.id,
+      socket: room!.sockets.get(actorId)!,
+    };
+  }
+
+  async function correctChoiceFor(state: EnginePublicState): Promise<'HIGHER' | 'LOWER'> {
+    const ids = [state.question!.left.id, state.question!.right.id];
+    const rows = await prisma.playsetItem.findMany({ where: { id: { in: ids } } });
+    const left = rows.find((row) => row.id === state.question!.left.id);
+    const right = rows.find((row) => row.id === state.question!.right.id);
+    if (!left || !right) throw new Error('missing items');
+    return Number(right.value) > Number(left.value) ? 'HIGHER' : 'LOWER';
   }
 
   it('uses queued processing time for a shared-round answer', async () => {
@@ -118,14 +146,14 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
       questionId: opened.questionId,
       choice: 'HIGHER',
       requestId: 'before-deadline',
-    });
+    }, opened.socket);
     expect(accept.accepted).toBe(true);
     expect(accept.serverNow).toBe(room.startedAt + 900);
     const retry = await runtime.answer(room.sessionId, room.actorId, {
       questionId: opened.questionId,
       choice: 'HIGHER',
       requestId: 'before-deadline',
-    });
+    }, opened.socket);
     expect(retry).toEqual(accept);
     runtime.stop();
   });
@@ -151,7 +179,7 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
       questionId: opened.questionId,
       choice: 'HIGHER',
       requestId: 'queued-late',
-    });
+    }, opened.socket);
     await Promise.resolve();
     clock.value = room.startedAt + 1_100;
     release();
@@ -209,15 +237,169 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
       questionId: opened.questionId,
       choice: 'HIGHER',
       requestId: 'race-retry',
-    });
+    }, opened.socket);
     expect(first.accepted).toBe(true);
     expect(first.serverNow).toBe(room.startedAt + 900);
     const retry = await runtime.answer(room.sessionId, room.actorId, {
       questionId: opened.questionId,
       choice: 'HIGHER',
       requestId: 'race-retry',
-    });
+    }, opened.socket);
     expect(retry).toEqual(first);
+    runtime.stop();
+  });
+
+  it('serves a shared receipt after finalization, then bounds cleanup', async () => {
+    const clock = { value: 0 };
+    const room = await runningRoom('PVP_SPEED', {
+      roundCount: 1,
+      roundDurationMs: 1_000,
+      revealDurationMs: 100,
+    });
+    clock.value = room.startedAt;
+    const runtime = runtimeAt(clock, undefined, 100);
+    const opened = await openQuestion(runtime, room.sessionId, room.actorId, clock.value);
+    const state = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
+    const ack = await runtime.answer(
+      room.sessionId,
+      room.actorId,
+      {
+        questionId: opened.questionId,
+        choice: await correctChoiceFor(state),
+        requestId: 'terminal-retry',
+      },
+      opened.socket,
+    );
+    clock.value = room.startedAt + 1_000;
+    await runtime.sweepOnce();
+    await opened.room!.queue;
+    clock.value = room.startedAt + 1_100;
+    await runtime.sweepOnce();
+    await opened.room!.queue;
+    expect(runtime.stateFor(room.sessionId, room.actorId)?.status).toBe('FINISHED');
+    const before = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
+    const retry = await runtime.answer(
+      room.sessionId,
+      room.actorId,
+      { questionId: opened.questionId, choice: 'HIGHER', requestId: 'terminal-retry' },
+      opened.socket,
+    );
+    expect(retry).toEqual(ack);
+    expect(runtime.stateFor(room.sessionId, room.actorId)).toEqual(before);
+    await expect(
+      runtime.answer(
+        room.sessionId,
+        room.actorId,
+        { questionId: opened.questionId, choice: 'HIGHER', requestId: 'terminal-new' },
+        opened.socket,
+      ),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/not accepting/i) });
+    clock.value += 101;
+    await runtime.sweepOnce();
+    expect(runtime.hasRoom(room.sessionId)).toBe(false);
+    expect((opened.socket as unknown as { disconnected: boolean }).disconnected).toBe(true);
+    await expect(
+      runtime.answer(
+        room.sessionId,
+        room.actorId,
+        { questionId: opened.questionId, choice: 'HIGHER', requestId: 'terminal-retry' },
+        opened.socket,
+      ),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/not running/i) });
+    runtime.stop();
+  });
+
+  it('serves an HP receipt after elimination and rejects a new submission', async () => {
+    const clock = { value: 0 };
+    const room = await runningRoom('PVP_SPEED_HP', {
+      roundCount: 1,
+      roundDurationMs: 1_000,
+      revealDurationMs: 500,
+      maxHp: 25,
+      wrongDamage: 25,
+    });
+    clock.value = room.startedAt;
+    const runtime = runtimeAt(clock);
+    const opened = await openQuestion(runtime, room.sessionId, room.actorId, clock.value);
+    const state = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
+    const correct = await correctChoiceFor(state);
+    const wrong = correct === 'HIGHER' ? 'LOWER' : 'HIGHER';
+    const ack = await runtime.answer(
+      room.sessionId,
+      room.actorId,
+      { questionId: opened.questionId, choice: wrong, requestId: 'hp-retry' },
+      opened.socket,
+    );
+    clock.value = room.startedAt + 1_000;
+    await runtime.sweepOnce();
+    await opened.room!.queue;
+    expect((runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState).you.eliminated).toBe(true);
+    const retry = await runtime.answer(
+      room.sessionId,
+      room.actorId,
+      { questionId: opened.questionId, choice: wrong, requestId: 'hp-retry' },
+      opened.socket,
+    );
+    expect(retry).toEqual(ack);
+    await expect(
+      runtime.answer(
+        room.sessionId,
+        room.actorId,
+        { questionId: opened.questionId, choice: wrong, requestId: 'hp-new' },
+        opened.socket,
+      ),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/eliminated/i) });
+    runtime.stop();
+  });
+
+  it('does not let a displaced or removed socket use the receipt', async () => {
+    const clock = { value: 0 };
+    const room = await runningRoom('PVP_SPEED', {
+      roundCount: 1,
+      roundDurationMs: 5_000,
+      revealDurationMs: 100,
+    });
+    clock.value = room.startedAt;
+    const runtime = runtimeAt(clock);
+    const opened = await openQuestion(runtime, room.sessionId, room.actorId, clock.value);
+    const state = runtime.stateFor(room.sessionId, room.actorId) as EnginePublicState;
+    const ack = await runtime.answer(
+      room.sessionId,
+      room.actorId,
+      {
+        questionId: opened.questionId,
+        choice: await correctChoiceFor(state),
+        requestId: 'socket-owner',
+      },
+      opened.socket,
+    );
+    const replacement = silentSocket('replacement');
+    opened.room!.sockets.set(room.actorId, replacement);
+    await expect(
+      runtime.answer(
+        room.sessionId,
+        room.actorId,
+        { questionId: opened.questionId, choice: 'HIGHER', requestId: 'socket-owner' },
+        opened.socket,
+      ),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/attach/i) });
+    expect(
+      await runtime.answer(
+        room.sessionId,
+        room.actorId,
+        { questionId: opened.questionId, choice: 'HIGHER', requestId: 'socket-owner' },
+        replacement,
+      ),
+    ).toEqual(ack);
+    runtime.disconnectActor(room.sessionId, room.actorId);
+    await expect(
+      runtime.answer(
+        room.sessionId,
+        room.actorId,
+        { questionId: opened.questionId, choice: 'HIGHER', requestId: 'socket-owner' },
+        replacement,
+      ),
+    ).rejects.toMatchObject({ message: expect.stringMatching(/attach/i) });
     runtime.stop();
   });
 
@@ -246,7 +428,7 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
       questionId: opened.questionId,
       choice: 'HIGHER',
       requestId: 'race-late',
-    });
+    }, opened.socket);
     await Promise.resolve();
     clock.value = room.startedAt + 1_100;
     release();
@@ -254,7 +436,9 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     await expect(pending).rejects.toMatchObject({
       message: expect.stringMatching(/not accepting|deadline/i),
     });
-    expect(runtime.stateFor(room.sessionId, room.actorId)).toBeNull();
+    const after = runtime.stateFor(room.sessionId, room.actorId);
+    expect(after?.status).toBe('FINISHED');
+    expect(after?.you.score).toBe(0);
     expect(finalized.find((row) => row.score > 0)).toBeUndefined();
     runtime.stop();
   });

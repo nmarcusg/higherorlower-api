@@ -120,7 +120,7 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits }: RoomS
       }
       try {
         const body = socketAnswerSchema.parse(payload);
-        const accepted = await runtime.answer(sessionId, actorId, body);
+        const accepted = await runtime.answer(sessionId, actorId, body, socket);
         socket.emit('answer:accepted', accepted);
         respond?.({ ok: true, ...accepted });
       } catch (err) {
@@ -130,8 +130,13 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits }: RoomS
       }
     });
 
-    socket.on('room:resync', (ack?: unknown) => {
-      const respond = typeof ack === 'function' ? ack : undefined;
+    socket.on('room:resync', (payload?: unknown, ack?: unknown) => {
+      const respond =
+        typeof ack === 'function'
+          ? ack
+          : typeof payload === 'function'
+            ? payload
+            : undefined;
       if (!allowEvent()) {
         const error = { code: 'RATE_LIMITED', message: 'Too many room commands.' };
         socket.emit('room:error', error);

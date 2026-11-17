@@ -242,7 +242,13 @@ paths:
       tags: [Rooms]
       summary: Host starts the room.
       description: >-
-        Requires at least two active players. Concurrent start/join commands are
+        Requires the host and at least two active players. Successful start
+        revalidates that the playset is still PUBLISHED with PUBLIC or UNLISTED
+        visibility and still has at least two usable, distinct comparison values.
+        It locks and reads the playset metadata/items consistently, freezes the
+        current revision and transitions the room to RUNNING in one transaction;
+        creator edits after success do not change the active snapshot. A rejected
+        start leaves the room in LOBBY. Concurrent start/join commands are
         serialized on the session row; a second start returns 409.
       security:
         - gameToken: []
@@ -260,7 +266,10 @@ paths:
         '403':
           $ref: '#/components/responses/Error'
         '409':
-          description: ROOM_NOT_ENOUGH_PLAYERS, ROOM_ALREADY_STARTED or ROOM_EXPIRED.
+          description: >-
+            ROOM_NOT_ENOUGH_PLAYERS, ROOM_ALREADY_STARTED, ROOM_EXPIRED or
+            ROOM_CONTENT_UNAVAILABLE. A content rejection leaves the room in
+            LOBBY and does not freeze or persist a new snapshot.
           content:
             application/json:
               schema:

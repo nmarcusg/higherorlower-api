@@ -283,6 +283,12 @@ successful start do not alter the active snapshot.
 - Results are saved atomically: one transaction finalizes the session and every
   active participant row (score, max streak, final HP, elimination reason) before
   `room:ended` is emitted.
+- Accepted-answer receipts remain in memory for **30 seconds after terminal**
+  (reveal, HP elimination, finalization or cancellation). Reusing the same
+  `questionId`/`requestId` returns the original ack without changing state;
+  new IDs remain rejected. Terminal sockets stay attached for the window and may
+  reconnect; after it they receive `room:closed` and are disconnected. Receipts
+  are process-local and are lost on restart.
 
 ## Providers
 

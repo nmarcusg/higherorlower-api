@@ -248,9 +248,9 @@ export class ScoreRaceEngine {
     if (!player) throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
     // Receipts are checked before lifecycle/deadline state so a retry never
     // awards a second point even if the match/question has since advanced.
-    const receiptKey = `${input.questionId}:${input.requestId}`;
-    const cached = player.receipts.get(receiptKey);
+    const cached = this.receiptFor(input.actorId, input.questionId, input.requestId);
     if (cached) return cached;
+    const receiptKey = `${input.questionId}:${input.requestId}`;
     if (this.phaseValue !== 'QUESTION' || !player.question) {
       throw new EngineError(409, 'NOT_ACCEPTING_ANSWERS', 'The race is not accepting answers.');
     }
@@ -389,6 +389,11 @@ export class ScoreRaceEngine {
       finalHp: null,
       eliminationReason: null,
     }));
+  }
+
+  /** Read-only receipt lookup; never mutates gameplay state. */
+  receiptFor(actorId: string, questionId: string, requestId: string): ScoreRaceAck | null {
+    return this.players.get(actorId)?.receipts.get(`${questionId}:${requestId}`) ?? null;
   }
 
   removePlayer(actorId: string): void {

@@ -222,6 +222,39 @@ describe('SpeedEngine', () => {
     expect(engine.finalScores().map((row) => row.actorId).sort()).toEqual(['guest', 'host']);
   });
 
+  it('serves the same receipt after the shared match finishes', () => {
+    const engine = makeEngine({ roundCount: 1 });
+    engine.sweep(0);
+    const state = engine.stateFor('host', 0);
+    const ack = engine.answer({
+      actorId: 'host',
+      questionId: state.question!.id,
+      choice: correctChoiceFor(state),
+      requestId: 'finish-retry',
+      receivedAt: 250,
+    });
+    engine.sweep(1_000);
+    engine.sweep(1_500);
+    expect(engine.stateFor('host', 1_500).phase).toBe('FINISHED');
+    const retry = engine.answer({
+      actorId: 'host',
+      questionId: state.question!.id,
+      choice: correctChoiceFor(state),
+      requestId: 'finish-retry',
+      receivedAt: 1_600,
+    });
+    expect(retry).toEqual(ack);
+    expect(() =>
+      engine.answer({
+        actorId: 'host',
+        questionId: state.question!.id,
+        choice: 'HIGHER',
+        requestId: 'finish-new',
+        receivedAt: 1_600,
+      }),
+    ).toThrow(/not accepting/i);
+  });
+
   it('removes a kicked player from future standings', () => {
     const engine = makeEngine();
     engine.sweep(0);
