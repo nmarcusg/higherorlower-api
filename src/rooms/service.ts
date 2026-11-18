@@ -266,7 +266,7 @@ async function cancelRoomInTransaction(
   revokeActorId?: string,
 ): Promise<void> {
   await tx.gameSession.updateMany({
-    where: { id: sessionId, status: { in: ['LOBBY', 'RUNNING'] } },
+    where: { id: sessionId, status: { in: ['LOBBY', 'RUNNING', 'FINALIZING'] } },
     data: { status: 'CANCELLED', finishedAt: new Date(now) },
   });
   await tx.gameResult.updateMany({

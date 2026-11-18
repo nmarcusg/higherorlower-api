@@ -615,6 +615,120 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     runtime.stop();
   });
 
+  it('disconnects an attachment superseded while another reconnect is authorizing', async () => {
+    const room = await runningRoom('PVP_SPEED', { roundCount: 1, roundDurationMs: 5_000 });
+    let calls = 0;
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const waiting = new Promise<void>((resolve) => { reached = resolve; });
+    const delayed = new Proxy(prisma, {
+      get(target, prop) {
+        if (prop === 'gameResult') {
+          return new Proxy(target.gameResult, {
+            get(client, key) {
+              if (key === 'findFirst') {
+                return async (...args: Parameters<typeof client.findFirst>) => {
+                  calls += 1;
+                  if (calls === 2) {
+                    reached();
+                    await gate;
+                  }
+                  return client.findFirst(...args);
+                };
+              }
+              const value = Reflect.get(client, key);
+              return typeof value === 'function' ? value.bind(client) : value;
+            },
+          });
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as PrismaClient;
+    const runtime = new RoomRuntime({
+      prisma: delayed,
+      finalizer: { finalize: async () => undefined },
+      now: () => room.startedAt,
+    });
+    await runtime.ensureRoom(room.sessionId);
+    const first = silentSocket('first') as RoomSocket & { readonly disconnected: boolean };
+    const second = silentSocket('second') as RoomSocket & { readonly disconnected: boolean };
+    const attaching = runtime.attach(room.sessionId, hashToken(room.hostToken), first);
+    await waiting;
+    await runtime.attach(room.sessionId, hashToken(room.hostToken), second);
+    expect(runtime.stateFor(room.sessionId, room.actorId, second)).not.toBeNull();
+    release();
+    await attaching;
+    expect(second.disconnected).toBe(true);
+    expect(runtime.stateFor(room.sessionId, room.actorId, first)).not.toBeNull();
+    expect(() => runtime.stateFor(room.sessionId, room.actorId, second)).toThrow(/attached/i);
+    runtime.stop();
+  });
+
+  it('uses the terminal projection when a reconnect holds a stale running view', async () => {
+    const room = await runningRoom('PVP_SPEED', { roundCount: 1, roundDurationMs: 5_000 });
+    let calls = 0;
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const waiting = new Promise<void>((resolve) => { reached = resolve; });
+    const delayed = new Proxy(prisma, {
+      get(target, prop) {
+        if (prop === 'gameResult') {
+          return new Proxy(target.gameResult, {
+            get(client, key) {
+              if (key === 'findFirst') {
+                return async (...args: Parameters<typeof client.findFirst>) => {
+                  const call = ++calls;
+                  const result = await client.findFirst(...args);
+                  if (call === 2) {
+                    reached();
+                    await gate;
+                  }
+                  return result;
+                };
+              }
+              const value = Reflect.get(client, key);
+              return typeof value === 'function' ? value.bind(client) : value;
+            },
+          });
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as PrismaClient;
+    const runtime = new RoomRuntime({
+      prisma: delayed,
+      finalizer: { finalize: async () => undefined },
+      now: () => room.startedAt,
+    });
+    await runtime.ensureRoom(room.sessionId);
+    const events: Array<{ event: string; payload: unknown }> = [];
+    const socket: RoomSocket = {
+      id: 'stale-running-view',
+      emit: (event, payload) => { events.push({ event, payload }); },
+      disconnect: () => undefined,
+    };
+    const attaching = runtime.attach(room.sessionId, hashToken(room.hostToken), socket);
+    await waiting;
+    runtime.closeRoom(room.sessionId, 'CANCELLED');
+    release();
+    await attaching;
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        event: 'room:attached',
+        payload: expect.objectContaining({ state: expect.objectContaining({
+          status: 'CANCELLED', phase: 'CANCELLED', question: null,
+        }) }),
+      }),
+    ]));
+    expect(runtime.stateFor(room.sessionId, room.actorId, socket)).toMatchObject({
+      status: 'CANCELLED', phase: 'CANCELLED', question: null,
+    });
+    runtime.stop();
+  });
+
   it('rejects an attach paused in room initialization when host leave wins', async () => {
     const room = await runningRoom('PVP_SPEED', {
       countdownMs: 0,

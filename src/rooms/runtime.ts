@@ -343,10 +343,19 @@ export class RoomRuntime {
       this.failSocket(socket, new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.'));
       return;
     }
+    // The database read can have started before closeRoom. The in-memory
+    // terminal marker wins over that stale view when publishing an attachment.
+    const terminalStatus = this.rooms.get(sessionId)?.terminalStatus;
+    if (terminalStatus) currentView = { ...currentView, status: terminalStatus };
     if (currentView.status === 'CANCELLED' || currentView.status === 'FINISHED') {
       this.lobbySockets.get(sessionId)?.delete(actorId);
       if (this.attachToRetainedTerminal(sessionId, actorId, socket, currentView)) return;
-      socket.emit('room:ended', { sessionId, status: currentView.status, state: currentView });
+      const state = currentView.status === 'CANCELLED'
+        ? this.cancelledStateFromView(currentView, this.now())
+        : currentView;
+      socket.emit('room:attached', { sessionId, roomCode: currentView.roomCode, state });
+      socket.emit('room:ended', { sessionId, status: currentView.status, state });
+      socket.emit('room:state', state);
       this.scheduleDisconnect(socket);
       return;
     }
@@ -354,6 +363,7 @@ export class RoomRuntime {
       const retained = this.rooms.get(sessionId);
       this.lobbySockets.get(sessionId)?.delete(actorId);
       if (retained) {
+        this.replaceSocket(sessionId, actorId, socket);
         retained.sockets.set(actorId, socket);
         this.socketOwner.set(socket, { sessionId, actorId });
         socket.emit('room:attached', { sessionId, roomCode: currentView.roomCode, state: currentView });
@@ -372,6 +382,7 @@ export class RoomRuntime {
     }
 
     this.lobbySockets.get(sessionId)?.delete(actorId);
+    this.replaceSocket(sessionId, actorId, socket);
     room.sockets.set(actorId, socket);
     this.socketOwner.set(socket, { sessionId, actorId });
     this.emitState(socket, actorId, room, this.now());
@@ -822,6 +833,12 @@ export function createRoomFinalizer(prisma: PrismaClient): RoomFinalizer {
   return {
     async finalize(payload: RoomFinalizePayload): Promise<void> {
       await prisma.$transaction(async (tx) => {
+        // Serialize finalization with host leave/end, which lock this same row
+        // before changing the session and participant results.
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "game_sessions" WHERE "id" = ${payload.sessionId} FOR UPDATE
+        `;
+        if (locked.length === 0) return;
         const session = await tx.gameSession.findUnique({ where: { id: payload.sessionId } });
         if (!session) return;
         if (session.status === 'CANCELLED' || session.status === 'FINISHED') return;

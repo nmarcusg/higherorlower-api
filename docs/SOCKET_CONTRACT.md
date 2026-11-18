@@ -68,7 +68,10 @@ HP elimination does not remove it). This mirrors the solo terminal grace policy.
   host credential and removes that host's runtime/socket/receipt authority
   immediately while other valid participants keep the terminal receipt window.
   Host end (`POST /rooms/:id/end`) cancels without revoking the host; retained
-  host access follows the same window.
+  host access follows the same window. Cancellation and result finalization
+  serialize on the session row: cancellation may still win during `FINALIZING`;
+  once finalization commits, another host end returns `FINISHED` without
+  cancelling the runtime or changing saved results.
 - **Cancelled projection:** while a cancelled room is retained, `room:state`,
   `room:resync`, terminal attach and reconnect return
   `status: "CANCELLED"`, `phase: "CANCELLED"`, `question: null`,

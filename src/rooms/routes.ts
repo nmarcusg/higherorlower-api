@@ -165,7 +165,7 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
       try {
         const { id } = roomIdParamSchema.parse(req.params);
         const state = await endRoom(prisma, id, tokenHashOf(res));
-        roomRuntime?.closeRoom(id, 'CANCELLED');
+        if (state.status === 'CANCELLED') roomRuntime?.closeRoom(id, 'CANCELLED');
         res.json(state);
       } catch (err) {
         next(err);
