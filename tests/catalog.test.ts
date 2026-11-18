@@ -7,7 +7,7 @@ import type { Env } from '../src/env';
 import { GameRuntime } from '../src/games/runtime';
 import { createPrismaFinalizer } from '../src/games/service';
 import { CATEGORY_DEFINITIONS, isProviderConfigured } from '../src/catalog/definitions';
-import { listCategories } from '../src/catalog/service';
+import { listCategories, seedCatalogDefinitions } from '../src/catalog/service';
 import { seedSyntheticFixtures } from '../prisma/seed';
 import { PrismaClient as Client } from '@prisma/client';
 
@@ -138,6 +138,32 @@ describe.skipIf(!hasDb)('category catalog API', () => {
     runtime?.stop();
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     await prisma.$disconnect();
+  });
+
+  it('initializes definitions idempotently without changing content or refresh state', async () => {
+    const rollback = new Error('rollback catalog initialization test');
+    await expect(prisma.$transaction(async (tx) => {
+      const catalog = tx as unknown as PrismaClient;
+      const refreshedAt = new Date('2026-01-02T03:04:05.000Z');
+      await tx.category.update({
+        where: { id: 'movie-rating' },
+        data: { lastRefreshedAt: refreshedAt, lastRefreshStatus: 'FAILED', lastRefreshError: 'test failure' },
+      });
+      await tx.category.delete({ where: { id: 'music-monthly-listeners' } });
+      const contentBefore = await tx.playset.findMany({
+        orderBy: { id: 'asc' }, include: { items: { orderBy: { id: 'asc' } } },
+      });
+      expect(await seedCatalogDefinitions(catalog)).toBe(11);
+      expect(await seedCatalogDefinitions(catalog)).toBe(11);
+      expect(await tx.category.count({ where: { id: { in: EXPECTED_IDS } } })).toBe(11);
+      expect(await tx.category.findUniqueOrThrow({ where: { id: 'movie-rating' } })).toMatchObject({
+        lastRefreshedAt: refreshedAt, lastRefreshStatus: 'FAILED', lastRefreshError: 'test failure',
+      });
+      expect(await tx.playset.findMany({
+        orderBy: { id: 'asc' }, include: { items: { orderBy: { id: 'asc' } } },
+      })).toEqual(contentBefore);
+      throw rollback;
+    })).rejects.toBe(rollback);
   });
 
   it('returns all 11 categories with explicit availability', async () => {

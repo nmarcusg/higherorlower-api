@@ -65,6 +65,7 @@ Live provider data is a **separate, explicit** catalog refresh:
 
 ```bash
 npm run catalog:list                              # show the 11 IDs/adapters
+npm run catalog:init                              # upsert catalog definitions only
 npm run catalog:refresh -- --all --dry-run        # fetch + validate only
 npm run catalog:refresh -- --all                  # requires provider keys as needed
 npm run catalog:refresh -- --category movie-rating
@@ -72,6 +73,8 @@ npm run catalog:refresh -- --category movie-rating --force
 ```
 
 `npm run import:providers` remains as an alias for `catalog:refresh --all`.
+Run `catalog:init` after migrations before the first real refresh. It preserves
+refresh status and existing playsets and does not load synthetic fixtures.
 Refresh uses fixed provider hosts (TMDB and SteamSpy in this pass), validates
 finite numeric values, deduplicates by case-insensitive name + source year,
 preserves truthful source dates, and **refuses to overwrite an existing
@@ -124,6 +127,7 @@ secret values. Credentials are never written to git or logs.
 | `prisma:generate` | Regenerate the Prisma client. |
 | `seed:fixtures` | Idempotently upsert the four synthetic system playsets and 11 catalog rows. |
 | `catalog:list` | Print the 11 category IDs, providers and linked playsets. |
+| `catalog:init` | Idempotently upsert catalog definitions without playsets or fixtures. |
 | `catalog:refresh` | Explicit per-category or `--all` provider refresh with dry-run/force. |
 | `import:providers` | Backward-compatible alias for `catalog:refresh --all`. |
 | `verify:deployed` | Cold-start-aware deployed HTTP verification, including build identity. |
@@ -409,7 +413,7 @@ behavior, cleanup, limits, diagnostics and the handoff runner live in
   against the hosted database — never `prisma migrate dev`, `prisma db push`, and
   never `seed:fixtures`.
 - CORS: set `FRONTEND_ORIGINS` to the deployed frontend origin(s).
-- Secrets: `DATABASE_URL`, `DIRECT_URL` and (once creator routes exist)
+- Secrets: `DATABASE_URL`, `DIRECT_URL` and, for creator routes,
   `SUPABASE_URL`/`SUPABASE_ANON_KEY` are backend-only environment variables. The anon
   key is public; database URLs and any service keys must never reach the browser or
   logs.
@@ -423,8 +427,13 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 ```
 
 - `npm run test` runs pure engine/runtime tests with no database, and skips the
-  API/DB integration suite automatically when `DATABASE_URL` is not set.
-- The API/DB suite needs a running PostgreSQL (see the commands above).
+  API/DB integration suite automatically when `DATABASE_URL` is not explicitly
+  set. Vitest pins an absent URL to an empty value so Prisma cannot silently
+  activate these suites by loading `.env` during imports.
+- The API/DB suites require an explicitly supplied disposable PostgreSQL
+  connection with committed migrations applied. They seed and delete test data;
+  never point them at a shared development or hosted database. Merely having a
+  database URL in `.env` does not opt in.
 - `npm run test:supabase` runs the **real local Supabase** integration suite
   (Docker + the pinned CLI required). It is opt-in and separate from `npm test`.
   See [`docs/SUPABASE_TESTING.md`](docs/SUPABASE_TESTING.md).
@@ -436,8 +445,9 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
   build identity). Use `--cold-start-timeout-ms` for Render free-instance
   spin-up and `--expect-commit <sha>` to prove which commit is live.
   See [`docs/DEPLOYED_VERIFICATION.md`](docs/DEPLOYED_VERIFICATION.md). Entry
-  points honour `ENV_FILE` (e.g. `ENV_FILE=.env.cloud npm run seed:fixtures`) so
-  the hosted project can be targeted without changing `.env`.
+  points honour `ENV_FILE` (e.g. `ENV_FILE=<target-env-file> npm run catalog:init`)
+  so a separately approved target can be selected without changing `.env`.
+  Synthetic fixture seeding is reserved for isolated local/staging databases.
 - `npm run verify:creator -- --base <url>` optionally proves the hosted creator
   CRUD flow with the designated Supabase test account in `.env.cloud`. It is
   skipped explicitly when those credentials are absent; it is never replaced by

@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { loadEnv } from '../env';
 import { CATEGORY_DEFINITIONS } from './definitions';
 import { refreshCatalog } from './refresh';
+import { seedCatalogDefinitions } from './service';
 
 /**
  * Catalog command line.
@@ -20,11 +21,23 @@ function usage(): void {
     [
       'Usage:',
       '  catalog:list',
+      '  catalog:init',
       '  catalog:refresh --all [--dry-run] [--force] [--max-items 20] [--timeout-ms 15000]',
       '  catalog:refresh --category <id> [--category <id> ...] [--dry-run] [--force]',
       '',
     ].join('\n'),
   );
+}
+
+async function init(): Promise<number> {
+  const prisma = new PrismaClient();
+  try {
+    const count = await seedCatalogDefinitions(prisma);
+    process.stdout.write(`Initialized ${count} catalog definitions.\n`);
+    return 0;
+  } finally {
+    await prisma.$disconnect();
+  }
 }
 
 function hasFlag(argv: string[], name: string): boolean {
@@ -106,6 +119,10 @@ async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
   if (command === 'list') {
     process.exitCode = list();
+    return;
+  }
+  if (command === 'init') {
+    process.exitCode = await init();
     return;
   }
   if (command === 'refresh') {

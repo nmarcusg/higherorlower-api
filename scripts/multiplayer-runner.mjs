@@ -26,7 +26,7 @@ const argValue = (name) => {
 const BASE = (argValue('--base') || process.env.API_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const PLAYSET = argValue('--playset') || 'system-movies';
 const PLAYERS_VALUE = Number(argValue('--players') || 2);
-const PLAYERS = Number.isInteger(PLAYERS_VALUE) ? PLAYERS_VALUE : 2;
+const PLAYERS = PLAYERS_VALUE;
 const MODE = argValue('--mode') || 'PVP_SPEED';
 const CHOICE = argValue('--choice') || 'alternate';
 const SMOKE = argv.includes('--smoke');
@@ -37,8 +37,12 @@ if (!MODES.includes(MODE)) {
   process.stderr.write(`[runner] ERROR: --mode must be one of ${MODES.join(', ')}.\n`);
   process.exit(2);
 }
-if (PLAYERS < 2 || PLAYERS > 8) {
+if (!Number.isInteger(PLAYERS) || PLAYERS < 2 || PLAYERS > 8) {
   process.stderr.write('[runner] ERROR: --players must be an integer from 2 to 8.\n');
+  process.exit(2);
+}
+if (!Number.isFinite(EVENT_TIMEOUT_MS) || EVENT_TIMEOUT_MS <= 0) {
+  process.stderr.write('[runner] ERROR: --timeout-ms must be a positive number.\n');
   process.exit(2);
 }
 if (!['alternate', 'HIGHER', 'LOWER'].includes(CHOICE)) {
@@ -47,6 +51,8 @@ if (!['alternate', 'HIGHER', 'LOWER'].includes(CHOICE)) {
 }
 
 const sockets = [];
+const queues = [];
+let activeHost;
 
 function log(message) {
   process.stdout.write(`[runner] ${message}\n`);
@@ -64,6 +70,41 @@ function once(socket, event, timeoutMs = EVENT_TIMEOUT_MS) {
     };
     socket.once(event, handler);
   });
+}
+
+// Subscribe before starting the room: events can arrive before an HTTP response or ack.
+function eventQueue(socket, event, timeoutMs = EVENT_TIMEOUT_MS) {
+  const values = [];
+  let waiter;
+  const handler = (value) => {
+    if (waiter) {
+      const pending = waiter;
+      waiter = undefined;
+      clearTimeout(pending.timer);
+      pending.resolve(value);
+    } else values.push(value);
+  };
+  socket.on(event, handler);
+  return {
+    next() {
+      if (values.length) return Promise.resolve(values.shift());
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          waiter = undefined;
+          reject(new Error(`timeout waiting for ${event}`));
+        }, timeoutMs);
+        waiter = { resolve, reject, timer };
+      });
+    },
+    close() {
+      socket.off(event, handler);
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(undefined);
+        waiter = undefined;
+      }
+    },
+  };
 }
 
 function emitAck(socket, event, payload) {
@@ -128,6 +169,7 @@ async function createAndJoin() {
     throw new Error(`create room failed (HTTP ${hostRes.status} ${hostRes.json?.code ?? ''})`);
   }
   const host = hostRes.json;
+  activeHost = host;
   const clients = [host];
   log(`created room ${host.roomCode} (${MODE}, ${PLAYERS} players)`);
   for (let index = 2; index <= PLAYERS; index += 1) {
@@ -173,108 +215,109 @@ async function endRoom(host, reason = 'runner finished') {
     method: 'POST',
     token: host.gameToken,
   });
-  if (res.status === 200) log(`ended room (${reason})`);
+  if (res.status !== 200) throw new Error(`end room failed (HTTP ${res.status} ${res.json?.code ?? ''})`);
+  log(`ended room (${reason})`);
 }
 
-async function runSharedRounds(host, clients, connected, endedPromise) {
-  let totalRounds = 0;
-  for (let round = 1; round <= 20; round += 1) {
-    const opened = await Promise.all(connected.map((socket) => once(socket, 'round:opened')));
-    if (totalRounds === 0) {
-      totalRounds = opened[0]?.totalRounds ?? 0;
-      log(`shared rounds: ${totalRounds}`);
-    }
-    log(`round ${opened[0]?.roundNumber ?? round}/${totalRounds}: ${opened[0]?.question?.left?.name ?? '?'} vs ${opened[0]?.question?.right?.name ?? '?'}`);
+async function answer(socket, state, index, requestId, clients) {
+  if (!state?.question?.id) throw new Error(`missing question for player ${index + 1}`);
+  const ack = await emitAck(socket, 'room:answer', {
+    questionId: state.question.id,
+    choice: choiceFor(index),
+    requestId,
+  });
+  if (!ack?.ok) throw new Error(`answer ${clients[index].state.you.nickname} failed: ${ack?.error?.code ?? 'invalid ack'}`);
+  log(`answer ${clients[index].state.you.nickname}: accepted`);
+}
 
-    const reveals = connected.map((socket) => once(socket, 'round:reveal'));
-    for (let index = 0; index < connected.length; index += 1) {
-      const state = opened[index];
-      if (!state?.question?.id) continue;
-      const ack = await emitAck(connected[index], 'room:answer', {
-        questionId: state.question.id,
-        choice: choiceFor(index),
-        requestId: `r${round}-p${index}`,
-      });
-      log(`answer ${clients[index].state.you.nickname}: ${ack.ok ? 'accepted' : ack.error?.code}`);
-    }
-    const revealed = await Promise.all(reveals);
-    const first = revealed[0];
-    if (first?.roundResult) {
-      log(`reveal: correct=${first.roundResult.correctChoice} right=${first.roundResult.rightValue}`);
-    }
-    printStandings('standings', first?.standings);
-
+async function runSharedRounds(host, clients, connected, openedQueues, revealQueue, endedPromise) {
+  for (let round = 1; ; round += 1) {
+    const opened = await Promise.all(openedQueues.map((queue) => queue.next()));
+    const state = opened[0];
+    if (!state?.totalRounds) throw new Error('round opened without totalRounds');
+    log(`round ${state.roundNumber}/${state.totalRounds}: ${state.question?.left?.name ?? '?'} vs ${state.question?.right?.name ?? '?'}`);
+    await Promise.all(connected.map((socket, index) => opened[index]?.you?.eliminated
+      ? undefined
+      : answer(socket, opened[index], index, `r${round}-p${index}`, clients)));
+    const revealed = await revealQueue.next();
+    if (revealed?.roundResult) log(`reveal: correct=${revealed.roundResult.correctChoice} right=${revealed.roundResult.rightValue}`);
+    printStandings('standings', revealed?.standings);
     if (SMOKE) {
       await endRoom(host, 'smoke test');
       return;
     }
-    if (round >= totalRounds) break;
+    if (round >= state.totalRounds) break;
   }
   const ended = await endedPromise;
+  if (ended.status !== 'FINISHED') throw new Error(`room ended with status ${ended.status}`);
   printStandings('final', ended.standings);
 }
 
-async function runScoreRace(host, clients, connected, endedPromise) {
+async function runScoreRace(host, clients, connected, questionQueues, endedPromise) {
   log('score race: independent private questions');
-  let questionCount = 0;
-  for (;;) {
-    const next = Promise.all(connected.map((socket) => once(socket, 'question:advanced')));
-    const winner = await Promise.race([
-      next.then((questions) => ({ kind: 'questions', questions })),
-      endedPromise.then((ended) => ({ kind: 'ended', ended })),
-    ]);
-    if (winner.kind === 'ended') {
-      printStandings('final', winner.ended.standings);
-      return;
+  let stopped = false;
+  const workers = connected.map(async (socket, index) => {
+    let count = 0;
+    while (!stopped) {
+      const state = await questionQueues[index].next();
+      if (stopped || !state) return;
+      await answer(socket, state, index, `race${++count}-p${index}`, clients);
+      if (SMOKE) return;
+      // Keep each player below the socket command rate limit.
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    questionCount += 1;
-    const questions = winner.questions;
-    for (let index = 0; index < connected.length; index += 1) {
-      const state = questions[index];
-      if (!state?.question?.id) continue;
-      const ack = await emitAck(connected[index], 'room:answer', {
-        questionId: state.question.id,
-        choice: choiceFor(index),
-        requestId: `race${questionCount}-p${index}`,
-      });
-      log(
-        `answer ${clients[index].state.you.nickname}: ${ack.ok ? `correct=${ack.correct} score=${ack.score}` : ack.error?.code}`,
-      );
-    }
+  });
+  try {
     if (SMOKE) {
+      await Promise.all(workers);
       await endRoom(host, 'smoke test');
-      return;
+    } else {
+      const ended = await Promise.race([endedPromise, Promise.all(workers).then(() => {
+        throw new Error('score race workers stopped before room ended');
+      })]);
+      if (ended.status !== 'FINISHED') throw new Error(`room ended with status ${ended.status}`);
+      printStandings('final', ended.standings);
     }
-    if (questionCount >= 100) {
-      throw new Error('score race did not end within 100 questions');
-    }
-    // Avoid unhandled rejections if the match ends while the next listener waits.
-    next.catch(() => undefined);
+  } finally {
+    stopped = true;
+    questionQueues.forEach((queue) => queue.close());
+    // Workers may still be in an ack or delay when the terminal event arrives.
+    await Promise.allSettled(workers);
   }
 }
 
 async function main() {
-  const { host, clients } = await createAndJoin();
-  const connected = await attachAll(clients);
-  const endedPromise = Promise.all(connected.map((socket) => once(socket, 'room:ended')))
-    .then((events) => events[0])
-    .catch(() => ({ status: 'UNKNOWN', standings: [] }));
-  await startRoom(host);
   try {
+    const { host, clients } = await createAndJoin();
+    const connected = await attachAll(clients);
+    const makeQueue = (socket, event, timeoutMs) => {
+      const queue = eventQueue(socket, event, timeoutMs);
+      queues.push(queue);
+      return queue;
+    };
+    const endedQueue = makeQueue(connected[0], 'room:ended', EVENT_TIMEOUT_MS + (MODE === 'PVP_SCORE_RACE' ? 300_000 : 0));
+    const questionQueues = connected.map((socket) => makeQueue(socket, MODE === 'PVP_SCORE_RACE' ? 'question:advanced' : 'round:opened'));
+    const revealQueue = MODE === 'PVP_SCORE_RACE' ? undefined : makeQueue(connected[0], 'round:reveal');
+    // Attach a rejection handler immediately; start may fail before this is awaited.
+    const endedPromise = endedQueue.next();
+    endedPromise.catch(() => undefined);
+    await startRoom(host);
     if (MODE === 'PVP_SCORE_RACE') {
-      await runScoreRace(host, clients, connected, endedPromise);
+      await runScoreRace(host, clients, connected, questionQueues, endedPromise);
     } else {
-      await runSharedRounds(host, clients, connected, endedPromise);
+      await runSharedRounds(host, clients, connected, questionQueues, revealQueue, endedPromise);
     }
     const results = await request(`/api/v1/rooms/${host.sessionId}/results`, { token: host.gameToken });
-    if (results.status === 200) {
-      log(`results: ${results.json?.status}`);
-      printStandings('saved', results.json?.players);
-    }
+    if (results.status !== 200) throw new Error(`results failed (HTTP ${results.status} ${results.json?.code ?? ''})`);
+    log(`results: ${results.json?.status}`);
+    printStandings('saved', results.json?.players);
+    activeHost = undefined;
   } catch (err) {
     log(`ERROR: ${err?.message ?? err}`);
-    await endRoom(host, 'runner error').catch(() => undefined);
+    if (activeHost) await endRoom(activeHost, 'runner error').catch(() => undefined);
     process.exitCode = 1;
+  } finally {
+    queues.forEach((queue) => queue.close());
   }
 }
 

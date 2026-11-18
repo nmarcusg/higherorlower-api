@@ -182,39 +182,32 @@ async function refreshOne(
     const dataset = await buildProviderDataset(categoryId, context);
     const prepared = prepareItems(dataset.items, options.maxItems ?? 20);
 
-    const existing = await prisma.playset.findUnique({
-      where: { id: dataset.playsetId },
-      include: { items: { select: { sourceLabel: true } } },
-    });
-
-    if (existing && !options.force && !isSyntheticPlayset(existing.items)) {
-      return {
-        categoryId,
-        action: 'skipped',
-        itemCount: prepared.items.length,
-        duplicatesRemoved: prepared.duplicatesRemoved,
-        reason: 'Existing non-synthetic playset is not overwritten without --force.',
-      };
-    }
-
-    const action: RefreshAction = options.dryRun
-      ? existing
-        ? 'would-update'
-        : 'would-create'
-      : existing
-        ? 'updated'
-        : 'created';
-
     if (options.dryRun) {
+      const existing = await prisma.playset.findUnique({
+        where: { id: dataset.playsetId },
+        include: { items: { select: { sourceLabel: true } } },
+      });
+      const protectedContent = existing && !options.force && !isSyntheticPlayset(existing.items);
       return {
         categoryId,
-        action,
+        action: protectedContent ? 'skipped' : existing ? 'would-update' : 'would-create',
         itemCount: prepared.items.length,
         duplicatesRemoved: prepared.duplicatesRemoved,
+        ...(protectedContent ? { reason: 'Existing non-synthetic playset is not overwritten without --force.' } : {}),
       };
     }
 
-    await prisma.$transaction(async (tx) => {
+    const action = await prisma.$transaction(async (tx): Promise<RefreshAction> => {
+      // Serialize imports even when the playset row does not exist yet. Lock an
+      // existing row as well so ordinary playset updates cannot race the check.
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${dataset.playsetId}, 0))::text`;
+      await tx.$queryRaw`SELECT id FROM playsets WHERE id = ${dataset.playsetId} FOR UPDATE`;
+      const existing = await tx.playset.findUnique({
+        where: { id: dataset.playsetId },
+        include: { items: { select: { sourceLabel: true } } },
+      });
+      if (existing && !options.force && !isSyntheticPlayset(existing.items)) return 'skipped';
+
       await tx.playset.upsert({
         where: { id: dataset.playsetId },
         create: {
@@ -258,6 +251,7 @@ async function refreshOne(
           lastRefreshError: null,
         },
       });
+      return existing ? 'updated' : 'created';
     });
 
     return {
@@ -265,6 +259,7 @@ async function refreshOne(
       action,
       itemCount: prepared.items.length,
       duplicatesRemoved: prepared.duplicatesRemoved,
+      ...(action === 'skipped' ? { reason: 'Existing non-synthetic playset is not overwritten without --force.' } : {}),
     };
   } catch (err) {
     const reason = safeRefreshError(err);

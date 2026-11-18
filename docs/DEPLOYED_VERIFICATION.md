@@ -4,41 +4,49 @@ How to verify the **hosted** Higher or Lower API (Express on Render, Supabase
 PostgreSQL/Auth). This is backend-only: the frontend is not integrated.
 
 - Deployed API: `https://higherorlower-api.onrender.com` (public URL).
-- Render deploys from `main` (the backend was merged via PR #2 → `5fea0fb`).
-- Fastest full check:
+- Confirm the configured deploy branch and deployed SHA in the hosting dashboard;
+  do not infer the live version from a historical merge.
+- Full check against a designated staging target (see prerequisites below):
 
 ```bash
-npm run verify:deployed -- --base https://higherorlower-api.onrender.com
+npm run verify:deployed -- --base <staging-url>
 
 # Confirm the exact deployed commit after a deploy (recommended):
 npm run verify:deployed -- \
-  --base https://higherorlower-api.onrender.com \
+  --base <staging-url> \
   --cold-start-timeout-ms 120000 \
   --expect-commit <full-or-short-sha>
 ```
 
-## One-time staging setup
+## Verification prerequisites
 
-The hosted project starts with no content. Seed the clearly-labelled synthetic
-staging playsets (idempotent; never overwrites real content) by pointing the
-existing seed at the cloud env file:
+Use a dedicated staging deployment and database with at least one published,
+public, playable playset. The verifier selects the first public playset; an empty
+catalog fails the check. Provision appropriate content separately. Synthetic
+fixtures are only for isolated local or staging databases, never a production
+content database. `npm run seed:fixtures` upserts fixed playset and item IDs and
+can overwrite rows with matching IDs; inspect the target and existing IDs first.
 
-```bash
-ENV_FILE=.env.cloud npm run seed:fixtures
-```
+The verifier creates sessions and results and attempts to delete its own records.
+It loads `.env.cloud` (or `CLOUD_ENV_FILE`) for a database connection, preferring
+`DIRECT_URL` over `DATABASE_URL`, to look up answer values and clean up. Ensure
+that connection targets the same database as the API and has the needed access.
+Keep the file and credentials private. Check the cleanup output: cleanup errors
+are reported but do not cause a nonzero exit, so a passing count alone does not
+prove cleanup succeeded. The multi-client runner also creates room records.
 
-`ENV_FILE` selects which env file entry points load (default `.env`). This keeps
-`.env` (local Docker) untouched. Verify with:
-
-```bash
-curl -s https://higherorlower-api.onrender.com/api/v1/playsets?limit=10
-```
+Creator routes are implemented. To exercise them separately, run
+`npm run verify:creator -- --base <staging-url>` with `SUPABASE_URL`,
+`SUPABASE_ANON_KEY`, `CLOUD_TEST_EMAIL`, `CLOUD_TEST_PASSWORD`, and a database
+URL in `.env.cloud` or `CLOUD_ENV_FILE`. Use a designated test account and the
+same staging database. This creates a playset and attempts scoped database
+cleanup; inspect the cleanup output.
 
 ## What `verify:deployed` checks
 
 Explicit target (`--base` / `API_BASE_URL`) with guards: it refuses to run without
 a base URL and refuses loopback unless `--allow-local`. Game tokens are never
-printed, and every session it creates is deleted at the end.
+printed, and it attempts to delete the sessions it creates at the end.
 
 - `GET /health`, `GET /ready` (readiness = DB reachable) + first-request latency.
   The first request uses `--cold-start-timeout-ms` (default 120000) so a Render
@@ -48,7 +56,7 @@ printed, and every session it creates is deleted at the end.
 - `GET /categories` returns the 11 backend-owned catalog categories.
 - Guest room lifecycle: create, join by code, start with two players, reconnect the
   same participant, kick with immediate credential revocation, and host end.
-- `GET /playsets` (expects staging content).
+- `GET /playsets` (requires published public playable content).
 - **Classic:** hidden-answer omission in the payload; correct answer (+1); reveal
   timing ≈ 1500 ms; duplicate `requestId` retry is cached (no double score);
   reveal progression; stale `questionId` → `409 STALE_QUESTION`; wrong answer is
@@ -79,7 +87,7 @@ curl -s "$API/api/v1/playsets?limit=10"
 # Guest solo session (returns a one-time game token — keep it private)
 curl -s -X POST $API/api/v1/sessions \
   -H 'content-type: application/json' \
-  -d '{"playsetId":"system-movies","mode":"CLASSIC"}'
+  -d '{"playsetId":"<public-playset-id>","mode":"CLASSIC"}'
 
 # State (replace <id>/<token>)
 curl -s $API/api/v1/sessions/<id> -H "authorization: Bearer <token>"
@@ -103,7 +111,7 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
 
 ## Deployment (Render) and rollback
 
-- Service: one persistent web instance (do not scale out — the game runtime is
+- Service: one web process/instance (do not scale out — the game runtime is
   in-memory). Build: `npm ci && npm run build`. Start: `npm start`
   (`node dist/server.js`). Node 22+.
 - Render injects `PORT`; the app listens on all interfaces.
@@ -111,7 +119,7 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
   `DATABASE_URL` (Supabase transaction pooler, `?pgbouncer=true&sslmode=require`),
   `DIRECT_URL` (session pooler/direct; used by migrations), `FRONTEND_ORIGINS`
   (comma-separated allowlist), `TRUST_PROXY=1` (Render terminates TLS at one proxy
-  hop), and — once creator routes exist — `SUPABASE_URL` + `SUPABASE_ANON_KEY`
+  hop), and, for creator routes, `SUPABASE_URL` + `SUPABASE_ANON_KEY`
   (publishable key only). Never place the service/secret key in the web service.
 - Migrations: run `npm run prisma:deploy` (`prisma migrate deploy`) as a **manual
   release step** against `DIRECT_URL`. Never `migrate dev`, `db push`, or
@@ -119,8 +127,10 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
 - Health check: point Render at `GET /api/v1/ready`.
 - **Rollback:** roll the Render service back to the previous deploy, and (only if
   the release applied a migration you must undo) apply a new forward migration —
-  do not reverse migrations destructively. No migrations accompanied the current
-  release.
+  do not reverse migrations destructively. Compare the six repository migrations
+  listed in [the handoff](DEPLOYMENT_HANDOFF.md) with the target database’s
+  migration history before the release; the repository alone cannot establish
+  which migrations are already applied remotely.
 
 ## Cold start and restarts
 
@@ -134,18 +144,12 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
   rows are marked `CANCELLED` on boot and a client would see that rather than a
   resumed game. Finalized results remain in PostgreSQL.
 
-## Which layer verified what
+## Release evidence still needed
 
-| Layer | Command | Status |
-| --- | --- | --- |
-| Deployed HTTP API (Render) | `npm run verify:deployed -- --base …` | 30 checks; local production build passes 30/30, re-run against Render |
-| Multi-client HTTP/Socket.IO | `npm run multiplayer:run -- --base …` | local smoke run passes; run full/PVP modes against Render |
-| Creator identity (local harness → hosted Supabase Auth) | `npm run cloud:auth` | pass (auto-created disposable user) |
-| Hosted DB (tables, migrations, RLS, grants, persistence) | `npm run test:cloud` | pass |
-| Local DB/API integration (Docker PostgreSQL) | `npm test` | pass |
-| Pure engine/unit (no DB) | `DATABASE_URL= npm test` | pass |
-
-The public API now exposes `GET /api/v1/version`; use
-`--expect-commit <sha>` to prove the deployed commit. A health response alone is
-not proof during a rolling deploy. Render verification remains pending in the
-implementation sandbox because the target is unreachable there.
+Local or historical passes do not establish the current hosted state. Record the
+target, tested SHA, migration status, commands, results, skips and cleanup outcome
+for this release. After the intended commit is deployed, run the deployed verifier,
+creator verifier and multi-client runner against the designated staging target;
+confirm the exact SHA with `--expect-commit`. Verify production configuration and
+content separately before release. A health response alone does not prove the
+expected revision is serving traffic.

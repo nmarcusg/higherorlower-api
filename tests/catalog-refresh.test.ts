@@ -300,6 +300,75 @@ describe.skipIf(!hasDb)('catalog refresh against PostgreSQL', () => {
     expect(await prisma.playset.findUnique({ where: { id: 'system-movies-release-date' } })).toBeNull();
   });
 
+  it('serializes concurrent non-forced imports when the playset is initially missing', async () => {
+    let releaseFirst!: () => void;
+    let firstWritten!: () => void;
+    let secondEntered!: () => void;
+    const holdFirst = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const firstHasWritten = new Promise<void>((resolve) => { firstWritten = resolve; });
+    const secondHasEntered = new Promise<void>((resolve) => { secondEntered = resolve; });
+
+    // Pause the first transaction after its upsert, while its insert remains
+    // uncommitted. Signal when the second reaches its transaction boundary.
+    const firstClient = new Proxy(prisma, {
+      get(target, prop) {
+        if (prop === '$transaction') return (callback: (tx: PrismaClient) => Promise<unknown>) =>
+          target.$transaction(async (tx) => {
+            const wrapped = new Proxy(tx, {
+              get(inner, key) {
+                if (key === 'playset') return new Proxy(inner.playset, {
+                  get(delegate, method) {
+                    if (method === 'upsert') return async (...args: Parameters<typeof delegate.upsert>) => {
+                      const result = await delegate.upsert(...args);
+                      firstWritten();
+                      await holdFirst;
+                      return result;
+                    };
+                    const value = Reflect.get(delegate, method);
+                    return typeof value === 'function' ? value.bind(delegate) : value;
+                  },
+                });
+                const value = Reflect.get(inner, key);
+                return typeof value === 'function' ? value.bind(inner) : value;
+              },
+            });
+            return callback(wrapped as unknown as PrismaClient);
+          });
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const secondClient = new Proxy(prisma, {
+      get(target, prop) {
+        if (prop === '$transaction') return (callback: (tx: PrismaClient) => Promise<unknown>) => {
+          secondEntered();
+          return target.$transaction((tx) => callback(tx as unknown as PrismaClient));
+        };
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const options = { categories: ['movie-release-date'], fetchImpl: tmdbFetch(), maxItems: 5 };
+    const first = refreshCatalog(firstClient, env, options);
+    try {
+      await firstHasWritten;
+      const second = refreshCatalog(secondClient, env, options);
+      await secondHasEntered;
+      releaseFirst();
+      expect((await first)[0]).toMatchObject({ action: 'created' });
+      expect((await second)[0]).toMatchObject({ action: 'skipped' });
+      const saved = await prisma.playset.findUniqueOrThrow({
+        where: { id: 'system-movies-release-date' }, include: { items: true },
+      });
+      expect(saved.revision).toBe(1);
+      expect(saved.items).toHaveLength(2);
+    } finally {
+      releaseFirst();
+      await first;
+      await prisma.playset.deleteMany({ where: { id: 'system-movies-release-date' } });
+    }
+  }, 15_000);
+
   it('records a failed refresh without deleting cached content', async () => {
     const before = await prisma.playset.findUniqueOrThrow({
       where: { id: 'system-movies-revenue' },

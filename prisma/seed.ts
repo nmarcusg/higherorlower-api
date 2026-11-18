@@ -1,14 +1,15 @@
-import '../src/bootstrap-env';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PrismaClient, type PlaysetStatus, type PlaysetVisibility } from '@prisma/client';
+import type { PrismaClient, PlaysetStatus, PlaysetVisibility } from '@prisma/client';
+import { loadDotEnv } from '../src/load-env';
 import { seedCatalogDefinitions } from '../src/catalog/service';
 import { isValidItemValue } from '../src/playsets/imports';
 
 /**
  * Idempotent seed of four clearly-labeled synthetic system playsets for offline
  * development and tests. Uses fixed slug ids and fixed item ids so repeated runs
- * converge on the same rows. Never touches non-synthetic data.
+ * converge on the same rows. Use only an isolated fixture database: matching
+ * fixed IDs are overwritten, regardless of the existing content's provenance.
  */
 
 interface FixtureItem {
@@ -109,6 +110,8 @@ export async function seedSyntheticFixtures(
 }
 
 async function main(): Promise<void> {
+  loadDotEnv();
+  const { PrismaClient } = await import('@prisma/client');
   const prisma = new PrismaClient();
   try {
     const result = await seedSyntheticFixtures(prisma);

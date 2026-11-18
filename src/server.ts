@@ -9,6 +9,7 @@ import { cancelOrphanedSessions, createPrismaFinalizer } from './games/service';
 import { cancelExpiredLobbies } from './rooms/service';
 import { createRoomFinalizer, RoomRuntime } from './rooms/runtime';
 import { attachRoomSockets } from './rooms/socket';
+import { createSocketOptions } from './rooms/socket-options';
 
 async function main(): Promise<void> {
   const env = loadEnv();
@@ -56,23 +57,7 @@ async function main(): Promise<void> {
   lobbySweep.unref();
 
   const server = createServer(app);
-  const io = new SocketServer(server, {
-    cors: {
-      origin(origin, callback) {
-        if (!origin || env.frontendOrigins.includes(origin)) {
-          callback(null, true);
-          return;
-        }
-        callback(new Error('Origin not allowed.'));
-      },
-      methods: ['GET', 'POST'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
-      maxAge: 600,
-    },
-    maxHttpBufferSize: 16 * 1024,
-    pingTimeout: 20_000,
-    pingInterval: 25_000,
-  });
+  const io = new SocketServer(server, createSocketOptions(env.frontendOrigins));
   attachRoomSockets(io, {
     prisma,
     runtime: roomRuntime,

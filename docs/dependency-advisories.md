@@ -284,6 +284,14 @@ together. Reverting restored the tested Prisma 6 client.
 dev-only. A fix requires `vitest@5`/`vite@6+`, a major test-toolchain change.
 They are not reachable from the deployed HTTP service.
 
+### Release readiness re-check — 18 November 2026
+
+`npm audit --omit=dev --json` still reports three high findings, all in the
+accepted `deepmerge-ts -> @prisma/config -> prisma` CLI/config chain. It reports
+zero production moderate or critical findings and no new Socket.IO finding. No
+dependency versions or overrides changed during this readiness pass; the
+dedicated Prisma configuration/adapter migration remains deferred.
+
 ### Pass 8 re-check (Socket.IO included)
 
 Adding `socket.io`/`socket.io-client` 4.8.4 did not add a production advisory.

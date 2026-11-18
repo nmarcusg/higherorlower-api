@@ -18,6 +18,7 @@
     "prisma:generate": "prisma generate",
     "seed:fixtures": "tsx prisma/seed.ts",
     "catalog:list": "tsx src/catalog/cli.ts list",
+    "catalog:init": "tsx src/catalog/cli.ts init",
     "catalog:refresh": "tsx src/catalog/cli.ts refresh",
     "import:providers": "tsx src/catalog/cli.ts refresh --all",
     "supabase:check": "node scripts/supabase-test.mjs --check",

@@ -11,8 +11,9 @@ diagnostics and the multi-client runner.
 - Solo sessions and live rooms are in-memory; membership, snapshots, terminal
   status and results are persisted.
 - **Do not run multiple instances behind a load balancer.** The current design has
-  no Redis Socket.IO adapter or cross-instance room coordination. Scale up, not
-  out, until that changes.
+  no Redis Socket.IO adapter or cross-instance room coordination. Avoid overlapping
+  serving processes during releases as well; drain active games and use a
+  single-process replacement, accepting downtime if necessary.
 - Images remain out of scope; no upload endpoint is provided.
 
 ## 2. Release sequence
@@ -24,8 +25,12 @@ npm run build
 npm start
 ```
 
-- `npm run seed:fixtures` is for local/staging only. It writes synthetic content
-  and must never run against a production content database.
+- `npm run seed:fixtures` is for isolated local/staging databases only. It
+  upserts fixed playset and item IDs and can overwrite matching rows; inspect
+  the target and IDs first. Never run it against a production content database.
+- After migrations, run `npm run catalog:init` against the intended database
+  before the first provider refresh. It upserts catalog definitions only,
+  preserves refresh status and playsets, and does not load fixtures.
 - Use `DIRECT_URL` for migrations and `DATABASE_URL` for runtime. Both need TLS
   (`sslmode=require`) on Supabase.
 - Never use `prisma migrate dev`, `db push`, or a destructive reset against a
@@ -33,7 +38,8 @@ npm start
 - Migrations are forward-only. If a release must be rolled back, roll back the
   Render deploy; do not reverse migrations on live data without a separate plan.
 
-Current migrations:
+Repository migration inventory (compare with the target database migration
+history before release; this list does not establish what is applied remotely):
 
 1. `20261007180216_init`
 2. `20261008155958_membership_active_result`
@@ -60,7 +66,7 @@ Render supplies `RENDER_GIT_COMMIT`. The public
 
 ```bash
 npm run verify:deployed -- \
-  --base https://higherorlower-api.onrender.com \
+  --base <staging-url> \
   --cold-start-timeout-ms 120000 \
   --expect-commit <deployed-sha>
 ```
@@ -214,8 +220,8 @@ npm run multiplayer:run -- --base http://localhost:3000
 # Three clients, score race
 npm run multiplayer:run -- --base http://localhost:3000 --players 3 --mode PVP_SCORE_RACE
 
-# Against Render
-npm run multiplayer:run -- --base https://higherorlower-api.onrender.com --players 2
+# Against the designated staging deployment
+npm run multiplayer:run -- --base <staging-url> --players 2
 
 # Fast transport smoke (ends after the first reveal/answer)
 npm run multiplayer:run -- --base http://localhost:3000 --mode PVP_SCORE_RACE --smoke
@@ -227,8 +233,9 @@ prints tokens and never calls a provider.
 
 ## 12. Known limitations
 
-- Render deployment could not be verified from the implementation sandbox; the
-  HTTP verifier and runner must be run from a network-enabled machine.
+- Current hosted SHA, migration history, configuration and verification results
+  are not established by this document. Run the HTTP and creator verifiers and
+  multi-client runner against the designated target and record their results.
 - Single process only; no Redis adapter / multi-instance support.
 - Live match restart recovery is not implemented (cancelled on boot).
 - RAWG/YouTube/Twitch/Spotify adapters are not implemented; music monthly

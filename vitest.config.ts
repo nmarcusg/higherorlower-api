@@ -9,6 +9,9 @@ import { defineConfig } from 'vitest/config';
  */
 export default defineConfig({
   test: {
+    // Pin absence to an empty value before Prisma imports can load .env.
+    // Database suites require an explicitly supplied disposable connection.
+    env: { DATABASE_URL: process.env.DATABASE_URL ?? '' },
     fileParallelism: false,
   },
 });
