@@ -28,6 +28,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { classifyCloudError } from './cloud-diagnostics.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENV_FILE_REL = process.env.CLOUD_ENV_FILE || '.env.cloud';
@@ -141,8 +142,9 @@ async function withRetry(label, fn, attempts = 4) {
       return await fn();
     } catch (err) {
       lastErr = err;
-      const first = String(err?.message ?? err).split('\n')[0];
-      log(`${label}: attempt ${attempt}/${attempts} failed (${first})`);
+      const diagnostic = classifyCloudError(err);
+      log(`${label}: attempt ${attempt}/${attempts} failed (${diagnostic.code}). ${diagnostic.action}`);
+      if (!diagnostic.retryable) break;
       if (attempt < attempts) await sleep(3000 * attempt);
     }
   }
@@ -194,13 +196,8 @@ if (AUTH_ONLY) {
   try {
     info = await withRetry('database inspection', inspect);
   } catch (err) {
-    log(`database inspection failed: ${err.message}`);
-    fail(
-      'Could not inspect the hosted database (read-only). If the direct connection ' +
-        'host is IPv6-only and this machine has no IPv6 egress, set DATABASE_URL and ' +
-        'DIRECT_URL to the Session pooler (…pooler.supabase.com:5432), or re-run with ' +
-        '--auth-only to verify Auth without the database.',
-    );
+    const diagnostic = classifyCloudError(err);
+    fail(`Database inspection failed (${diagnostic.code}). ${diagnostic.action}`);
   }
 
   log(`public tables: ${info.tables.length === 0 ? '(none)' : info.tables.join(', ')}`);
@@ -259,7 +256,13 @@ if (AUTH_ONLY) {
     if (!deployed) fail('prisma migrate deploy failed after retries.');
   }
 
-  const after = await withRetry('post-migration inspection', inspect);
+  let after;
+  try {
+    after = await withRetry('post-migration inspection', inspect);
+  } catch (err) {
+    const diagnostic = classifyCloudError(err);
+    fail(`Post-migration inspection failed (${diagnostic.code}). ${diagnostic.action}`);
+  }
   log(`post-migration public tables: ${after.tables.length === 0 ? '(none)' : after.tables.join(', ')}`);
   for (const m of after.applied) log(`  applied: ${m.migration_name} (ok=${m.ok})`);
 }

@@ -135,10 +135,22 @@ itself). `npm run cloud:auth` verifies Auth without any database connection.
 
 ## Troubleshooting
 
-- **`Could not inspect the hosted database`** — the direct connection
-  `db.<ref>.supabase.co` is IPv6-only unless the project has the IPv4 add-on. On an
-  IPv4-only host, set `DATABASE_URL`/`DIRECT_URL` to the **Session pooler**
-  (`…pooler.supabase.com:5432`).
+- **`POOLER_TENANT_NOT_FOUND`** — the pooler rejected the configured project/user
+  mapping. `FATAL: (ENOTFOUND) tenant/user ... not found` is a server-side error,
+  not a client DNS failure. Check the project's status and copy the whole Session
+  or Transaction pooler string from its Connect dialog. Do not construct a host
+  from the region or guess the pooler index. The error alone does not establish
+  whether a project is paused, deleted or misconfigured. See
+  [Supabase's pooler troubleshooting guide](https://supabase.com/kb/troubleshooting/tenant-or-user-not-found).
+- **`DNS_FAILURE` / `CONNECTIVITY_FAILURE`** — check the actual hostname and
+  network route. For a direct connection on an IPv4-only host, the Session pooler
+  may be appropriate; use the exact dashboard-provided string. A generic
+  inspection failure does not by itself establish an IPv6 problem.
+- **`AUTH_FAILURE` / `SCHEMA_MISSING`** — check credentials or migration history
+  respectively. These failures and tenant mapping failures are not retried.
+  `cloud:check` emits fixed diagnostic messages without raw driver errors or
+  connection details. Re-run the read-only check after correcting configuration
+  before authorizing migrations or write-based tests.
 - **`different project ref`** — the DB strings belong to another project; re-copy
   them from the same project's Connect panel.
 - **RLS all `false`** — expected for Prisma-created tables; it only matters if you
