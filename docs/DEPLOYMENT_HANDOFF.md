@@ -58,7 +58,7 @@ history before release; this list does not establish what is applied remotely):
 | Health check | `/api/v1/ready` (DB check) or `/api/v1/health` |
 | Node | 22 |
 | Instances | 1 |
-| `TRUST_PROXY` | `1` behind Render's proxy |
+| `TRUST_PROXY` | `1` only after confirming one trusted proxy hop; otherwise configure for the actual topology |
 | `FRONTEND_ORIGINS` | exact deployed frontend origin(s), comma-separated |
 
 Render supplies `RENDER_GIT_COMMIT`. The public
@@ -86,14 +86,15 @@ and does not treat a successful cold start as a failure.
 | `RATE_LIMIT_SESSION_MAX` | no | `20` | Session/room create/join limit. |
 | `RATE_LIMIT_ANSWER_MAX` / `RATE_LIMIT_READ_MAX` | no | `600` / `1200` | Per-actor answer/read budgets. |
 | `LOG_LEVEL` | no | `info` | pino level. |
-| `TRUST_PROXY` | production | `0` | Set `1` on Render. |
+| `TRUST_PROXY` | production | `0` | Set `1` only after confirming one trusted proxy hop. |
 | `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `20` | Concurrent Socket.IO connections per IP. |
 | `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | creator routes | — | Public anon/publishable key only; never service role. |
 | `TMDB_API_KEY` | catalog refresh | — | TMDB categories need it to become `SUPPORTED`. |
-| `RAWG_API_KEY` / `YOUTUBE_API_KEY` | no | — | Reserved for unavailable adapters. |
-| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | no | — | Reserved for the Twitch adapter. |
-| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Reserved for Spotify adapters. |
+| `YOUTUBE_API_KEY` | YouTube refresh | — | YouTube Data API subscriber counts. |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | IGDB refresh | — | Twitch application credentials for IGDB game release dates. |
+| `METRIKA_API_TOKEN` | Metrika refresh | — | Spotify monthly listeners and Twitch followers. |
+| `RAWG_API_KEY`, `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Parsed legacy settings; current catalog adapters do not use them. |
 | `BUILD_COMMIT` / `BUILD_TIME` | no | — | Safe build fallback values; `RENDER_GIT_COMMIT` is preferred. |
 
 Never put service-role keys, provider secrets or database URLs in frontend
@@ -170,10 +171,10 @@ disposable/staging database first to confirm counts.
 
 Rules-version corrections: `PVP_SPEED_STREAK` is `pvp-speed-streak-1.0.1`
 (×1.25 at streak 3, ×1.5 at 5; the unreachable ×2/streak-8 tier was removed).
-`PVP_SPEED_HP` remains the documented no-heal preset; the Messenger healing
-proposal is an unresolved product decision. The 11 catalog IDs are not 11
-real-data playable categories; TMDB/SteamSpy adapters are implemented and the
-rest are backlog/unavailable.
+`PVP_SPEED_HP` is `pvp-speed-hp-1.0.1`: starting/max HP 100, 25 damage
+on wrong/timeout, and 10 HP healed per correct answer, capped at 100. All 11
+catalog IDs have adapters wired in source; availability still depends on usable
+published content, configuration and freshness. This work is not yet deployed.
 
 Capacity, expiry, concurrency and kick/leave rules are enforced by the room
 service and row locks; see the room tests. Room start revalidates published
@@ -238,8 +239,16 @@ prints tokens and never calls a provider.
   multi-client runner against the designated target and record their results.
 - Single process only; no Redis adapter / multi-instance support.
 - Live match restart recovery is not implemented (cancelled on boot).
-- RAWG/YouTube/Twitch/Spotify adapters are not implemented; music monthly
-  listeners has no supported public API.
+- Metrika refreshes observed HTTP 403 because the account quota was exhausted;
+  the reported reset is 2026-12-01. Neither category has verified fresh results.
+  Metrika currently documents 100 free requests per month; the default 20-item
+  refresh uses two requests per category without automatic retries. Dry runs
+  consume requests too, and no local monthly quota ledger or automatic upgrade
+  exists. Verify access and terms before a later refresh.
+- Metrika data has a 14-day hard freshness limit based on the oldest source
+  collection time. Stale or missing data blocks new solo sessions, room
+  creation and room starts. The MusicBrainz album-count and release-date
+  snapshots are dated 2026-10-14 and 2026-10-15 respectively, not live data.
 - Images/uploads are out of scope.
 - The remaining Prisma `deepmerge-ts` high advisory is accepted and documented in
   [`dependency-advisories.md`](dependency-advisories.md).

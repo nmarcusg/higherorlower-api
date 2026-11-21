@@ -1,3 +1,5 @@
+> Historical record: HP healing was later added in `pvp-speed-hp-1.0.1` (10 HP per correct answer, capped at 100).
+
 # Follow-up Correction — Receipt Stability and Start Contract
 
 **Base:** `b034e90`  

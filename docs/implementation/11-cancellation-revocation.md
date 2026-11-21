@@ -1,3 +1,5 @@
+> Historical record: HP healing was later added in `pvp-speed-hp-1.0.1` (10 HP per correct answer, capped at 100).
+
 # Follow-up Correction — Host-Leave Revocation and Cancelled Projection
 
 **Base:** `f1587fb`  

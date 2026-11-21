@@ -1,3 +1,4 @@
+import { isPlaysetFresh, metrikaDefinitionForPlayset } from '../catalog/freshness';
 import { randomUUID } from 'node:crypto';
 import {
   Prisma,
@@ -141,35 +142,43 @@ export async function getPublishedPlayset(
 export async function loadSessionContent(
   prisma: PrismaClient,
   playsetId: string,
+  now = Date.now(),
 ): Promise<SessionContent | null> {
-  const row = await prisma.playset.findFirst({
-    // Guest solo may play publicly visible or directly-linked (UNLISTED) sets.
-    where: {
-      id: playsetId,
-      status: 'PUBLISHED',
-      visibility: { in: ['PUBLIC', 'UNLISTED'] },
-    },
-    include: { items: { orderBy: { sortOrder: 'asc' } } },
-  });
-  if (!row) return null;
+  const read = async (tx: Prisma.TransactionClient) => {
+    if (metrikaDefinitionForPlayset(playsetId)) {
+      await tx.$queryRaw`SELECT id FROM playsets WHERE id = ${playsetId} FOR UPDATE`;
+      if (!(await isPlaysetFresh(tx, playsetId, now))) return null;
+    }
+    const row = await tx.playset.findFirst({
+      // Guest solo may play publicly visible or directly-linked (UNLISTED) sets.
+      where: {
+        id: playsetId,
+        status: 'PUBLISHED',
+        visibility: { in: ['PUBLIC', 'UNLISTED'] },
+      },
+      include: { items: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!row) return null;
 
-  return {
-    playsetId: row.id,
-    title: row.title,
-    description: row.description,
-    metricName: row.metricName,
-    metricUnit: row.metricUnit,
-    revision: row.revision,
-    items: row.items.map((item) => ({
-      id: item.id,
-      name: item.name,
-      value: Number(item.value),
-      displayValue: item.displayValue,
-      imageUrl: item.imageUrl,
-      sourceLabel: item.sourceLabel,
-      sourceYear: item.sourceYear,
-    })),
+    return {
+      playsetId: row.id,
+      title: row.title,
+      description: row.description,
+      metricName: row.metricName,
+      metricUnit: row.metricUnit,
+      revision: row.revision,
+      items: row.items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        value: Number(item.value),
+        displayValue: item.displayValue,
+        imageUrl: item.imageUrl,
+        sourceLabel: item.sourceLabel,
+        sourceYear: item.sourceYear,
+      })),
+    };
   };
+  return metrikaDefinitionForPlayset(playsetId) ? prisma.$transaction(read) : read(prisma);
 }
 
 // --- Owner-scoped creator authoring -------------------------------------------

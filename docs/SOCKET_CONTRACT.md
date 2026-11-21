@@ -38,8 +38,9 @@ Ack:
 ```
 
 - One answer per actor per round.
-- The ack and `answer:accepted` contain **no correctness, points, right value or
-  standings**. Those are withheld until the shared reveal.
+- In shared-round modes, the ack and `answer:accepted` contain **no correctness,
+  points, right value or standings**. Those are withheld until the shared reveal.
+  Score race returns the answering player's private correctness, points and score.
 - Same `requestId` for the same question is idempotent. A second requestId in the
   same round → `ALREADY_ANSWERED`.
 - At/after the deadline → `DEADLINE_PASSED`; wrong question → `STALE_QUESTION`.
@@ -124,8 +125,9 @@ receive this player's pair.
 
 ### `answer:accepted`
 
-Private acceptance acknowledgement. Same shape as the answer ack. Never includes
-correctness or points.
+Private acceptance acknowledgement. Same shape as the answer ack. In shared-round
+modes it excludes correctness and points; score race includes the answering
+player's private correctness, points and score.
 
 ### `round:reveal`
 
@@ -187,7 +189,7 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 | `PVP_SPEED` | `pvp-speed-1.0.0` | Shared rounds; private acceptance; shared reveal. |
 | `PVP_SCORE_RACE` | `pvp-score-race-1.0.0` | 5-minute fixed race; private independent questions; immediate private correctness; public scores only. |
 | `PVP_SPEED_STREAK` | `pvp-speed-streak-1.0.1` | Shared rounds; reachable ×1.25/×1.5 streak multipliers; streak shown at reveal. |
-| `PVP_SPEED_HP` | `pvp-speed-hp-1.0.0` | Shared rounds; wrong/no answer loses HP; 0 HP eliminates; HP shown at reveal. |
+| `PVP_SPEED_HP` | `pvp-speed-hp-1.0.1` | Shared rounds; wrong/no answer loses HP; 0 HP eliminates; HP shown at reveal. |
 
 ### Shared-round rules (PVP_SPEED / STREAK / HP)
 
@@ -198,8 +200,7 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 - Streak multipliers: ×1.25 at 3, ×1.5 at 5; wrong/timeout resets. The ×2 tier
   at streak 8 was unreachable in the five-round preset and was removed in
   `pvp-speed-streak-1.0.1`.
-- HP: 100 max, 25 damage on wrong/timeout, no healing in this preset; 0 HP eliminates.
-  Messenger-rule healing is an unresolved product decision, not implemented.
+- HP: 100 max, 25 damage on wrong/timeout, 10 HP healed per correct answer capped at 100; 0 HP eliminates.
 - Standings rank by total points; tied scores share a rank.
 - Correctness, right value, per-round deltas, streak/HP changes and standings are
   revealed only after the deadline closes.
@@ -218,8 +219,9 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 
 ## Safety and limits
 
-- Payloads never include snapshots, numeric values before reveal, token hashes,
-  raw tokens, provider credentials or other players' pre-reveal answers.
+- Payloads never include snapshots, token hashes, raw tokens, provider credentials
+  or other players' pre-reveal answers. In shared-round modes the right-hand value
+  is withheld until reveal; score-race feedback is private to the answering player.
 - Server queue-processing time is authoritative for deadlines and scoring.
 - Socket.IO is configured with a 16 KiB max message size, ping timeouts and the
   same frontend-origin allowlist as Express.

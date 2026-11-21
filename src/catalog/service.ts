@@ -1,3 +1,4 @@
+import { isCategoryFresh } from './freshness';
 import type {
   CatalogRefreshStatus,
   CategoryDomain,
@@ -114,6 +115,8 @@ function availabilityFor(
   env: Env,
   linked: LinkedPlayset | undefined,
   lastRefreshStatus: CatalogRefreshStatus,
+  lastRefreshedAt: Date | null | undefined,
+  now: number,
 ): { availability: CategoryAvailability; unavailableReason: string | null; playable: boolean; synthetic: boolean } {
   const items = linked?.items ?? [];
   const distinct = new Set(items.map((item) => Number(item.value)));
@@ -132,6 +135,9 @@ function availabilityFor(
       playable,
       synthetic,
     };
+  }
+  if (!isCategoryFresh(definition, lastRefreshedAt, now)) {
+    return { availability: 'UNAVAILABLE', unavailableReason: 'Provider data is stale or has not been refreshed.', playable: false, synthetic };
   }
   if (!playable) {
     return {
@@ -207,13 +213,14 @@ async function buildDetails(
       });
   const playsetById = new Map(playsets.map((playset) => [playset.id, playset]));
 
+  const now = Date.now();
   return definitions.map((definition) => {
     const row = byId.get(definition.id);
     const linked = definition.playsetId
       ? playsetById.get(definition.playsetId)
       : undefined;
     const lastRefreshStatus = row?.lastRefreshStatus ?? 'NEVER';
-    const status = availabilityFor(definition, env, linked, lastRefreshStatus);
+    const status = availabilityFor(definition, env, linked, lastRefreshStatus, row?.lastRefreshedAt, now);
     const items = linked?.items ?? [];
 
     return {

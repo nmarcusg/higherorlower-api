@@ -8,12 +8,15 @@ import type { Env } from '../env';
  * refresh status/freshness lives in the `categories` table and is deliberately
  * not duplicated here.
  */
-export type CategoryAdapter = 'tmdb' | 'steamspy' | null;
+export type CategoryAdapter = 'tmdb' | 'steamspy' | 'igdb' | 'youtube' | 'musicbrainz-snapshot' | 'metrika' | null;
 
 export type CategoryProviderKey =
   | 'TMDB'
   | 'STEAMSPY'
   | 'RAWG'
+  | 'IGDB'
+  | 'MUSICBRAINZ'
+  | 'METRIKA'
   | 'YOUTUBE'
   | 'TWITCH'
   | 'SPOTIFY'
@@ -106,15 +109,15 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
   {
     id: 'game-player-count',
     title: 'Game Player Count',
-    description: 'Concurrent players for the most-played Steam games.',
+    description: 'Previous-day peak concurrent players for the most-played Steam games.',
     domain: 'GAMING',
     valueKind: 'COUNT',
-    metricName: 'Concurrent players',
+    metricName: 'Previous-day peak concurrent players',
     metricUnit: 'players',
     providerKey: 'STEAMSPY',
     providerMetric: 'ccu',
     providerUrl: 'https://steamspy.com/',
-    provenanceLabel: 'SteamSpy concurrent users',
+    provenanceLabel: 'SteamSpy previous-day peak concurrent users',
     playsetId: 'system-games-players',
     adapter: 'steamspy',
     sortOrder: 50,
@@ -127,12 +130,12 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     valueKind: 'CHRONOLOGY',
     metricName: 'Release date',
     metricUnit: 'date',
-    providerKey: 'RAWG',
-    providerMetric: 'released',
-    providerUrl: 'https://rawg.io/apidocs',
-    provenanceLabel: 'RAWG game details',
+    providerKey: 'IGDB',
+    providerMetric: 'first_release_date',
+    providerUrl: 'https://api-docs.igdb.com/',
+    provenanceLabel: 'IGDB game details',
     playsetId: 'system-games-release-date',
-    adapter: null,
+    adapter: 'igdb',
     sortOrder: 60,
   },
   {
@@ -148,7 +151,7 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     providerUrl: 'https://developers.google.com/youtube/',
     provenanceLabel: 'YouTube Data API',
     playsetId: 'system-youtube-subscribers',
-    adapter: null,
+    adapter: 'youtube',
     sortOrder: 70,
   },
   {
@@ -159,12 +162,12 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     valueKind: 'COUNT',
     metricName: 'Follower count',
     metricUnit: 'followers',
-    providerKey: 'TWITCH',
-    providerMetric: 'channels/followers.total',
-    providerUrl: 'https://dev.twitch.tv/docs/api/',
-    provenanceLabel: 'Twitch Helix API',
+    providerKey: 'METRIKA',
+    providerMetric: 'Twitch followers',
+    providerUrl: 'https://metrika.run/',
+    provenanceLabel: 'Metrika Twitch followers',
     playsetId: 'system-twitch-followers',
-    adapter: null,
+    adapter: 'metrika',
     sortOrder: 80,
   },
   {
@@ -175,12 +178,12 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     valueKind: 'COUNT',
     metricName: 'Album count',
     metricUnit: 'albums',
-    providerKey: 'SPOTIFY',
-    providerMetric: 'artists/{id}/albums.total',
-    providerUrl: 'https://developer.spotify.com/documentation/web-api',
-    provenanceLabel: 'Spotify Web API',
+    providerKey: 'MUSICBRAINZ',
+    providerMetric: 'primary-type Album release-group count',
+    providerUrl: 'https://musicbrainz.org/doc/MusicBrainz_API',
+    provenanceLabel: 'MusicBrainz snapshot (2026-10-14)',
     playsetId: 'system-music-albums',
-    adapter: null,
+    adapter: 'musicbrainz-snapshot',
     sortOrder: 90,
   },
   {
@@ -191,14 +194,13 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     valueKind: 'COUNT',
     metricName: 'Monthly listeners',
     metricUnit: 'listeners',
-    providerKey: 'SPOTIFY',
-    providerMetric: 'monthly_listeners',
-    providerUrl: 'https://developer.spotify.com/documentation/web-api',
-    provenanceLabel: 'Spotify (not publicly exposed)',
-    playsetId: null,
-    adapter: null,
+    providerKey: 'METRIKA',
+    providerMetric: 'Spotify monthly listeners',
+    providerUrl: 'https://metrika.run/',
+    provenanceLabel: 'Metrika Spotify monthly listeners',
+    playsetId: 'system-music-monthly-listeners',
+    adapter: 'metrika',
     sortOrder: 100,
-    unsupportedReason: 'No supported public provider API exposes monthly listeners; scraping is not implemented.',
   },
   {
     id: 'music-album-release-date',
@@ -208,12 +210,12 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     valueKind: 'CHRONOLOGY',
     metricName: 'Album release date',
     metricUnit: 'date',
-    providerKey: 'SPOTIFY',
-    providerMetric: 'album.release_date',
-    providerUrl: 'https://developer.spotify.com/documentation/web-api',
-    provenanceLabel: 'Spotify Web API',
+    providerKey: 'MUSICBRAINZ',
+    providerMetric: 'release-group first-release-date',
+    providerUrl: 'https://musicbrainz.org/doc/MusicBrainz_API',
+    provenanceLabel: 'MusicBrainz snapshot (2026-10-15)',
     playsetId: 'system-music-release-dates',
-    adapter: null,
+    adapter: 'musicbrainz-snapshot',
     sortOrder: 110,
   },
 ] as const);
@@ -230,7 +232,12 @@ export function isProviderConfigured(definition: CategoryDefinition, env: Env): 
     case 'TMDB':
       return Boolean(env.tmdbApiKey);
     case 'STEAMSPY':
+    case 'MUSICBRAINZ':
       return true;
+    case 'METRIKA':
+      return Boolean(env.providerKeys.metrikaApiToken);
+    case 'IGDB':
+      return Boolean(env.providerKeys.twitchClientId && env.providerKeys.twitchClientSecret);
     case 'RAWG':
       return Boolean(env.providerKeys.rawg);
     case 'YOUTUBE':

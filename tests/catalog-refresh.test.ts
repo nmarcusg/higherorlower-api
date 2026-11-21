@@ -208,6 +208,43 @@ describe('provider adapters', () => {
     ).rejects.not.toThrow('test-tmdb-key');
   });
 
+  it('maps bounded IGDB dates with authenticated POST requests', async () => {
+    const requests: Array<{ url: string; init: Parameters<FetchLike>[1] }> = [];
+    const fetcher: FetchLike = async (url, init) => {
+      requests.push({ url, init });
+      return { ok: true, status: 200, json: async () => url.includes('oauth2')
+        ? { access_token: 'token' }
+        : [{ name: 'Game', first_release_date: 86400, cover: { url: '//images.igdb.com/igdb/image/upload/t_thumb/test.jpg' } }] };
+    };
+    const result = await buildProviderDataset('game-release-date', { ...context(fetcher), twitchClientId: 'id', twitchClientSecret: 'secret' });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.init?.method).toBe('POST');
+    expect(result.items[0]).toMatchObject({ name: 'Game', value: 1, displayValue: '1970-01-02', sourceYear: 1970 });
+  });
+
+  it('filters hidden YouTube subscriber counts and unknown identities', async () => {
+    const fetcher: FetchLike = async (url) => {
+      const ids = new URL(url).searchParams.get('id')!.split(',');
+      return { ok: true, status: 200, json: async () => ({ items: [
+        { id: ids[0], snippet: { title: 'Visible' }, statistics: { subscriberCount: '1234' } },
+        { id: ids[1], snippet: { title: 'Hidden' }, statistics: { subscriberCount: '999', hiddenSubscriberCount: true } },
+        { id: 'unknown', snippet: { title: 'Unknown' }, statistics: { subscriberCount: '999' } },
+      ] }) };
+    };
+    const result = await buildProviderDataset('youtube-subscribers', { ...context(fetcher, 1), youtubeApiKey: 'key' });
+    expect(result.items).toMatchObject([{ name: 'Visible', value: 1234 }]);
+  });
+
+  it('uses dated MusicBrainz snapshots and only complete dates', async () => {
+    const noNetwork: FetchLike = async () => { throw new Error('Unexpected network request'); };
+    const counts = await buildProviderDataset('music-album-count', context(noNetwork));
+    const dates = await buildProviderDataset('music-album-release-date', context(noNetwork));
+    expect(counts.collectedAt).toBe('2026-10-14T18:36:49.393Z');
+    expect(counts.items.every((item) => item.imageUrl === null)).toBe(true);
+    expect(dates.items.every((item) => epochDays(item.displayValue) === item.value)).toBe(true);
+    expect(dates.collectedAt).toBe('2026-10-15T04:14:58.452Z');
+  });
+
   it('computes UTC epoch days for chronology values', () => {
     expect(epochDays('1970-01-01')).toBe(0);
     expect(epochDays('1970-01-02')).toBe(1);

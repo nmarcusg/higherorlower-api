@@ -77,26 +77,8 @@ describe('category definitions (pure)', () => {
     }
   });
 
-  it('only claims adapters for the implemented TMDB/SteamSpy categories', () => {
-    const withAdapters = CATEGORY_DEFINITIONS
-      .filter((definition) => definition.adapter !== null)
-      .map((definition) => definition.id);
-    expect(withAdapters).toEqual([
-      'movie-rating',
-      'movie-release-date',
-      'movie-gross-revenue',
-      'game-rating',
-      'game-player-count',
-    ]);
-  });
-
-  it('keeps monthly listeners permanently unsupported', () => {
-    const definition = CATEGORY_DEFINITIONS.find(
-      (entry) => entry.id === 'music-monthly-listeners',
-    );
-    expect(definition?.adapter).toBeNull();
-    expect(definition?.playsetId).toBeNull();
-    expect(definition?.unsupportedReason).toMatch(/public provider API/i);
+  it('declares an adapter and playset for each category', () => {
+    expect(CATEGORY_DEFINITIONS.every((entry) => entry.adapter && entry.playsetId)).toBe(true);
   });
 
   it('checks provider credentials without inventing them', () => {
@@ -109,7 +91,7 @@ describe('category definitions (pure)', () => {
     expect(
       isProviderConfigured(twitch, {
         ...testEnv,
-        providerKeys: { twitchClientId: 'a', twitchClientSecret: 'b' },
+        providerKeys: { metrikaApiToken: 'test' },
       }),
     ).toBe(true);
   });
@@ -201,7 +183,7 @@ describe.skipIf(!hasDb)('category catalog API', () => {
     expect(hasNumericValue(body)).toBe(false);
   });
 
-  it('returns a permanently unavailable category without previews', async () => {
+  it('returns an unrefreshed Metrika category as unavailable without previews', async () => {
     const res = await fetch(`${baseUrl}/api/v1/categories/music-monthly-listeners`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
@@ -213,7 +195,7 @@ describe.skipIf(!hasDb)('category catalog API', () => {
     expect(body.availability).toBe('UNAVAILABLE');
     expect(body.playable).toBe(false);
     expect(body.preview).toEqual([]);
-    expect(body.unavailableReason).toMatch(/public provider API/i);
+    expect(body.unavailableReason).toMatch(/stale|not been refreshed/i);
   });
 
   it('returns 404 for an unknown category', async () => {

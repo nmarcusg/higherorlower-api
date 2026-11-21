@@ -10,7 +10,7 @@ remain unchanged.
 | `PVP_SPEED` | `pvp-speed-1.0.0` | 5 shared rounds × 15s, 3s reveal/countdown |
 | `PVP_SCORE_RACE` | `pvp-score-race-1.0.0` | Fixed 5-minute race, private independent questions, +1/correct |
 | `PVP_SPEED_STREAK` | `pvp-speed-streak-1.0.1` | Shared speed rounds with reachable streak multipliers |
-| `PVP_SPEED_HP` | `pvp-speed-hp-1.0.0` | Shared speed rounds with HP/elimination |
+| `PVP_SPEED_HP` | `pvp-speed-hp-1.0.1` | Shared speed rounds with HP/elimination |
 
 `PVP_SPEED` timing/scoring is unchanged.
 
@@ -41,9 +41,8 @@ remain unchanged.
 ## 4. HP rules
 
 - Same timing/shared rounds as PVP_SPEED.
-- Max HP 100; wrong or unanswered loses 25 HP; correct answers do not heal in
-  this preset. The Messenger proposal for correct-answer healing is an unresolved
-  product decision; no healing/attacks/powerups were added.
+- Starting/max HP 100; wrong or unanswered loses 25 HP; correct answers heal
+  10 HP, capped at 100. No attacks or powerups were added.
 - 0 HP sets `eliminated: true`; that player cannot answer later rounds.
 - HP/elimination is hidden until reveal, then included in `you`,
   `roundResult.answers` and `standings`.
@@ -90,7 +89,7 @@ backlog or explicitly unavailable.
   - the shipped five-round streak preset through both reachable thresholds,
     integer rounding, wrong reset, timeout reset and duplicate-answer handling;
   - frozen legacy rules remain readable under their original rules version;
-  - HP damage/elimination/no-heal and final HP/reason.
+  - HP damage/healing/elimination and final HP/reason.
 - `tests/rooms-socket.test.ts` (5): PVP_SPEED two-client play; PVP_SCORE_RACE
   two-client private questions/scores; live streak/HP mode identity; reconnect;
   kick.

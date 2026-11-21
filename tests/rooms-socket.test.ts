@@ -460,7 +460,7 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
         const opened = await once<EngineState>(hostSocket, 'round:opened');
         expect(opened.mode).toBe(mode);
         expect(opened.rulesVersion).toBe(
-          mode === 'PVP_SPEED_STREAK' ? 'pvp-speed-streak-1.0.1' : 'pvp-speed-hp-1.0.0',
+          mode === 'PVP_SPEED_STREAK' ? 'pvp-speed-streak-1.0.1' : 'pvp-speed-hp-1.0.1',
         );
       } finally {
         hostSocket.disconnect();

@@ -1,3 +1,5 @@
+> Historical record: HP healing was later added in `pvp-speed-hp-1.0.1` (10 HP per correct answer, capped at 100).
+
 # Release readiness follow-up
 
 Starting commit: `cbf53d4`. Backend only; no hosting purchase, dependency upgrade,

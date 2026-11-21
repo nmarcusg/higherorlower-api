@@ -1,4 +1,5 @@
 import type { Server, Socket } from 'socket.io';
+import { resolveSocketClientIp } from './client-ip';
 import type { PrismaClient } from '@prisma/client';
 import { hashToken } from '../middleware/game-auth';
 import { EngineError } from './engine';
@@ -13,6 +14,7 @@ export interface RoomSocketLimits {
 export interface RoomSocketDeps {
   prisma: PrismaClient;
   runtime: RoomRuntime;
+  trustProxy?: number;
   limits?: Partial<RoomSocketLimits>;
 }
 
@@ -37,7 +39,7 @@ function safeError(err: unknown): { code: string; message: string } {
  * Lifecycle mutations remain HTTP-authoritative. Socket commands are only
  * attach/resync/answer.
  */
-export function attachRoomSockets(io: Server, { prisma, runtime, limits }: RoomSocketDeps): void {
+export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustProxy = 0 }: RoomSocketDeps): void {
   const limitsValue: RoomSocketLimits = { ...DEFAULT_LIMITS, ...limits };
   const connectionsByIp = new Map<string, number>();
 
@@ -73,7 +75,7 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits }: RoomS
       return;
     }
 
-    const ip = socket.handshake.address || 'unknown';
+    const ip = resolveSocketClientIp(socket.handshake.address, socket.handshake.headers['x-forwarded-for'], trustProxy);
     const current = connectionsByIp.get(ip) ?? 0;
     if (current >= limitsValue.maxConnectionsPerIp) {
       next(new Error('ROOM_CONNECTION_LIMIT'));

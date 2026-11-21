@@ -75,7 +75,7 @@ npm run catalog:refresh -- --category movie-rating --force
 `npm run import:providers` remains as an alias for `catalog:refresh --all`.
 Run `catalog:init` after migrations before the first real refresh. It preserves
 refresh status and existing playsets and does not load synthetic fixtures.
-Refresh uses fixed provider hosts (TMDB and SteamSpy in this pass), validates
+Refresh uses fixed provider hosts and local MusicBrainz snapshots, validates
 finite numeric values, deduplicates by case-insensitive name + source year,
 preserves truthful source dates, and **refuses to overwrite an existing
 non-synthetic playset without `--force`**. A failed refresh records `FAILED` on
@@ -97,7 +97,7 @@ session creation, scoring, or catalog reads.
 | `RATE_LIMIT_SESSION_MAX` | no | `20` | `POST /sessions` per window per IP. |
 | `RATE_LIMIT_ANSWER_MAX` | no | `600` | Answer submissions per window per IP. |
 | `LOG_LEVEL` | no | `info` | pino level. |
-| `TRUST_PROXY` | no | `0` | Trusted proxy hops (set `1` on Render for correct client IPs). |
+| `TRUST_PROXY` | no | `0` | Trusted proxy hops (`1` only after confirming one trusted proxy hop). |
 | `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `20` | Concurrent Socket.IO connections per IP. |
 | `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
 | `BUILD_COMMIT` | no | — | Fallback deployed SHA for `GET /version` when `RENDER_GIT_COMMIT` is absent. |
@@ -105,10 +105,10 @@ session creation, scoring, or catalog reads.
 | `SUPABASE_URL` | creator routes | — | Supabase project URL (public). |
 | `SUPABASE_ANON_KEY` | creator routes | — | Supabase public anon/publishable key. Never the service role key. |
 | `TMDB_API_KEY` | live import only | — | Required by `npm run import:providers` and for TMDB categories to report `SUPPORTED`. |
-| `RAWG_API_KEY` | no | — | Reserved for the game release-date adapter; without it the category is not supported. |
-| `YOUTUBE_API_KEY` | no | — | Reserved for the YouTube subscriber adapter. |
-| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | no | — | Reserved for the Twitch follower adapter. |
-| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Reserved for Spotify album adapters. |
+| `YOUTUBE_API_KEY` | YouTube refresh | — | YouTube Data API subscriber counts. |
+| `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | IGDB refresh | — | Twitch application credentials for IGDB game release dates. |
+| `METRIKA_API_TOKEN` | Metrika refresh | — | Metrika Spotify monthly listeners and Twitch followers. |
+| `RAWG_API_KEY`, `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Parsed legacy settings; current catalog adapters do not use them. |
 
 Environment is validated with Zod at startup; errors are redacted and never echo
 secret values. Credentials are never written to git or logs.
@@ -225,25 +225,35 @@ verified `creatorId` (plus an IPv6-safe IP component).
 
 ## Category catalog
 
+See [frontend integration handoff](docs/FRONTEND_HANDOFF.md) for the current release boundary and client contract.
+
 `GET /api/v1/categories` is the backend-owned menu of 11 stable category IDs:
 movie rating/date/gross, game rating/player count/date, YouTube subscribers,
 Twitch followers, and music album count/monthly listeners/release date.
 Definitions live in `src/catalog/definitions.ts`; refresh freshness/status lives
-in the `categories` table. **Eleven catalog IDs are not eleven real-data playable
-categories**: five have TMDB/SteamSpy adapters, while RAWG/YouTube/Twitch/Spotify
-and music monthly listeners remain explicit backlog or unavailable.
+in the `categories` table. All 11 IDs have an adapter wired in source; this does
+not establish that all 11 have playable real data in a particular environment.
+They use TMDB, SteamSpy, IGDB, YouTube, local MusicBrainz snapshots, and Metrika.
 
 - `SUPPORTED` — playable real content, adapter and provider credentials present,
   and the last refresh did not fail.
 - `DEGRADED` — playable, but only synthetic content, cached content without
   provider credentials, or content whose last refresh failed.
-- `UNAVAILABLE` — no adapter, no usable published content, or a category whose
-  public provider API does not expose the metric (music monthly listeners).
+- `UNAVAILABLE` — no usable published content or a failed freshness gate.
 
-Current adapters cover TMDB (rating/date/revenue) and SteamSpy (rating/player
-count). The rest are explicit `UNAVAILABLE` until their adapters are added; a
-missing provider key never breaks the API. Catalog reads never call a provider,
-and public previews never include numeric values.
+MusicBrainz album counts and release dates come from dated snapshots collected
+on 2026-10-14 and 2026-10-15 respectively, not live queries. Metrika metrics
+must be at most 14 days old, measured from the oldest accepted source collection
+time. Stale or missing Metrika data prevents new solo sessions, room creation,
+and room starts; existing session snapshots remain frozen. Catalog reads never
+call a provider, and public previews never include numeric values.
+
+Metrika currently documents 100 free requests per month. With the default 20
+items, a full successful refresh uses two requests per Metrika category, with
+no automatic retries; a dry run also makes provider requests. The account quota
+is shared and there is no local monthly usage ledger. The observed Metrika
+requests returned HTTP 403 with quota exhausted and reset on 2026-12-01; access
+and metric results remain unverified. No automatic upgrade or renewal is made.
 
 ## Guest rooms
 
@@ -280,10 +290,8 @@ successful start do not alter the active snapshot.
 - `PVP_SPEED_STREAK` (`pvp-speed-streak-1.0.1`): `PVP_SPEED` timing with
   ×1.25/×1.5 multipliers at streaks 3/5; wrong/timeout resets. The original ×2
   tier at streak 8 was unreachable in a five-round match and was removed.
-- `PVP_SPEED_HP`: `PVP_SPEED` timing with 100 HP and 25 damage on wrong/timeout;
-  0 HP eliminates. No healing in this preset. The Messenger proposal for
-  correct-answer healing remains an unresolved product decision; no attacks or
-  powerups are implemented.
+- `PVP_SPEED_HP`: `PVP_SPEED` timing with 100 starting/max HP, 25 damage on wrong/timeout, and 10 HP healed per correct answer (capped at 100);
+  0 HP eliminates; no attacks or powerups are implemented.
 - Each preset has a separate mode ID and rules version; Classic/Time Attack are
   unchanged.
 - Results are saved atomically: one transaction finalizes the session and every
@@ -314,10 +322,9 @@ successful start do not alter the active snapshot.
 - **Local development** is unchanged: Docker PostgreSQL (`5433`) with `DIRECT_URL`
   equal to `DATABASE_URL`. Existing migrations are unaffected.
 - **Creator accounts:** Supabase Auth (verification described below).
-- **Catalog providers:** TMDB and SteamSpy adapters are implemented. RAWG,
-  YouTube, Twitch and Spotify keys are parsed but their adapters are not present
-  yet, so those categories are `UNAVAILABLE`. World Bank/countries is no longer a
-  catalog category.
+- **Catalog providers:** TMDB, SteamSpy, IGDB, YouTube, dated MusicBrainz
+  snapshots, and Metrika are wired as described above. Configuration and fresh,
+  usable content determine availability. World Bank/countries is not a category.
 - **Images:** Supabase Storage is the target for playset images in a later pass; not
   implemented here.
 - Appwrite and Neon are no longer target providers. No Appwrite code or dependency
@@ -459,8 +466,9 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 ### Known limitations / missing configuration
 
 - `DATABASE_URL` is required to create migrations, seed and run the API/DB suite.
-- `TMDB_API_KEY` is required for a live TMDB `catalog:refresh`; SteamSpy needs no
-  key. Offline/CI tests use injected fake fetches, never real provider calls.
+- TMDB, IGDB, YouTube and Metrika refreshes require their respective credentials;
+  SteamSpy and the dated MusicBrainz snapshots do not. Offline/CI tests use
+  injected fake fetches, never real provider calls.
 - No hosted-environment verification is claimed here; checks were run against the
   local Docker PostgreSQL instance only.
 - `DIRECT_URL` is required by `prisma migrate`/`prisma validate`; for local

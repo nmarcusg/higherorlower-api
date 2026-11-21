@@ -1,3 +1,7 @@
+import youtubeCatalog from './data/youtube-channel-catalog.json';
+import albumCounts from './data/artist-album-counts.snapshot.json';
+import albumDates from './data/album-release-date.snapshot.json';
+import { buildMetrikaItems } from './metrika';
 import { categoryDefinition } from './definitions';
 
 /**
@@ -25,11 +29,12 @@ export interface ProviderDataset {
   metricName: string;
   metricUnit: string;
   items: ProviderItem[];
+  collectedAt?: string;
 }
 
 export type FetchLike = (
   url: string,
-  init?: { signal?: AbortSignal },
+  init?: { signal?: AbortSignal; method?: string; headers?: Record<string, string>; body?: string },
 ) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 export interface ProviderContext {
@@ -37,6 +42,11 @@ export interface ProviderContext {
   timeoutMs: number;
   maxItems: number;
   tmdbApiKey?: string;
+  youtubeApiKey?: string;
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  metrikaApiToken?: string;
+  now?: number;
   /** Per-refresh cache so multiple categories can share one provider response. */
   cache: Map<string, Promise<unknown>>;
 }
@@ -58,14 +68,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-async function readJson(ctx: ProviderContext, url: string): Promise<unknown> {
+async function readJson(ctx: ProviderContext, url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }): Promise<unknown> {
   const cached = ctx.cache.get(url);
   if (cached) return cached;
 
   const pending = (async () => {
     let response: { ok: boolean; status: number; json(): Promise<unknown> };
     try {
-      response = await ctx.fetch(url, { signal: AbortSignal.timeout(ctx.timeoutMs) });
+      response = await ctx.fetch(url, { ...init, signal: AbortSignal.timeout(ctx.timeoutMs) });
     } catch {
       throw new ProviderError('Provider request failed.');
     }
@@ -293,12 +303,75 @@ async function buildGamePlayerCount(ctx: ProviderContext): Promise<ProviderDatas
     entries.map((entry) => ({
       name: entry.name,
       value: entry.ccu,
-      displayValue: `${entry.ccu.toLocaleString('en-US')} concurrent`,
+      displayValue: `${entry.ccu.toLocaleString('en-US')} previous-day peak`,
       imageUrl: null,
-      sourceLabel: 'SteamSpy concurrent users',
+      sourceLabel: 'SteamSpy previous-day peak concurrent users',
       sourceYear: null,
     })),
   );
+}
+
+async function buildIgdb(ctx: ProviderContext): Promise<ProviderDataset> {
+  if (!ctx.twitchClientId || !ctx.twitchClientSecret) throw new ProviderError('IGDB credentials are not configured.');
+  const tokenParams = new URLSearchParams({ client_id: ctx.twitchClientId, client_secret: ctx.twitchClientSecret, grant_type: 'client_credentials' });
+  const token = asRecord(await readJson(ctx, `https://id.twitch.tv/oauth2/token?${tokenParams}`, { method: 'POST' }));
+  if (typeof token?.access_token !== 'string') throw new ProviderError('Provider returned an invalid response.');
+  const payload = await readJson(ctx, 'https://api.igdb.com/v4/games', {
+    method: 'POST', headers: { 'Client-ID': ctx.twitchClientId, Authorization: `Bearer ${token.access_token}`, 'Content-Type': 'text/plain' },
+    body: 'fields name,first_release_date,cover.url; where cover != null & first_release_date != null; sort total_rating_count desc; limit 200;',
+  });
+  const items: ProviderItem[] = [];
+  for (const value of Array.isArray(payload) ? payload : []) {
+    const row = asRecord(value);
+    if (!row || typeof row.name !== 'string' || typeof row.first_release_date !== 'number' || !Number.isFinite(row.first_release_date)) continue;
+    const dateObj = new Date(row.first_release_date * 1000);
+    if (!Number.isFinite(dateObj.getTime())) continue;
+    const date = dateObj.toISOString().slice(0, 10);
+    const days = epochDays(date);
+    if (days === null) continue;
+    const cover = asRecord(row.cover);
+    const image = typeof cover?.url === 'string' && /^\/\/images\.igdb\.com\//.test(cover.url) ? `https:${cover.url}`.replace(/\/t_[a-z_]+\//, '/t_cover_big/') : null;
+    items.push({ name: row.name, value: days, displayValue: date, imageUrl: image, sourceLabel: 'IGDB first release date', sourceYear: yearOf(date) });
+    if (items.length >= ctx.maxItems) break;
+  }
+  return datasetFor('game-release-date', items);
+}
+
+async function buildYoutube(ctx: ProviderContext): Promise<ProviderDataset> {
+  if (!ctx.youtubeApiKey) throw new ProviderError('YOUTUBE_API_KEY is not configured.');
+  const ids = youtubeCatalog.items.map((item) => item.channelId);
+  const items: ProviderItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < ids.length && items.length < ctx.maxItems; i += 50) {
+    const batch = ids.slice(i, i + 50);
+    const params = new URLSearchParams({ part: 'snippet,statistics', id: batch.join(','), key: ctx.youtubeApiKey });
+    const payload = asRecord(await readJson(ctx, `https://www.googleapis.com/youtube/v3/channels?${params}`));
+    for (const value of Array.isArray(payload?.items) ? payload.items : []) {
+      const row = asRecord(value), snippet = asRecord(row?.snippet), stats = asRecord(row?.statistics);
+      if (typeof row?.id !== 'string' || !batch.includes(row.id) || seen.has(row.id) || typeof snippet?.title !== 'string' || stats?.hiddenSubscriberCount === true || typeof stats?.subscriberCount !== 'string' || !/^\d+$/.test(stats.subscriberCount)) continue;
+      const count = Number(stats.subscriberCount);
+      if (!Number.isSafeInteger(count) || count <= 0) continue;
+      const thumbnails = asRecord(snippet.thumbnails), thumbnail = asRecord(thumbnails?.high) ?? asRecord(thumbnails?.medium) ?? asRecord(thumbnails?.default);
+      const image = typeof thumbnail?.url === 'string' && /^https:\/\//.test(thumbnail.url) ? thumbnail.url : null;
+      seen.add(row.id);
+      items.push({ name: snippet.title, value: count, displayValue: `${count.toLocaleString('en-US')} subscribers`, imageUrl: image, sourceLabel: 'YouTube subscriber count', sourceYear: null });
+      if (items.length >= ctx.maxItems) break;
+    }
+  }
+  return datasetFor('youtube-subscribers', items);
+}
+
+function buildMusicSnapshot(categoryId: 'music-album-count' | 'music-album-release-date', ctx: ProviderContext): ProviderDataset {
+  const snapshot = categoryId === 'music-album-count' ? albumCounts : albumDates;
+  const items: ProviderItem[] = [];
+  for (const row of snapshot.items) {
+    const date = categoryId === 'music-album-release-date' ? releaseDate(row.displayValue) : null;
+    const value = categoryId === 'music-album-release-date' ? (date ? epochDays(date) : null) : row.value;
+    if (!row.name || value === null || !Number.isFinite(value)) continue;
+    items.push({ name: row.name, value, displayValue: row.displayValue, imageUrl: categoryId === 'music-album-count' ? null : row.imageUrl || null, sourceLabel: `MusicBrainz snapshot ${snapshot.generatedAt.slice(0, 10)}`, sourceYear: yearOf(date) });
+    if (items.length >= ctx.maxItems) break;
+  }
+  return { ...datasetFor(categoryId, items), collectedAt: snapshot.generatedAt };
 }
 
 /** Build one provider dataset. Throws ProviderError for unsupported/failed categories. */
@@ -317,6 +390,15 @@ export async function buildProviderDataset(
       return buildGameRating(ctx);
     case 'game-player-count':
       return buildGamePlayerCount(ctx);
+    case 'game-release-date': return buildIgdb(ctx);
+    case 'youtube-subscribers': return buildYoutube(ctx);
+    case 'music-album-count':
+    case 'music-album-release-date': return buildMusicSnapshot(categoryId, ctx);
+    case 'twitch-followers':
+    case 'music-monthly-listeners': {
+      const result = await buildMetrikaItems(categoryId, ctx);
+      return { ...datasetFor(categoryId, result.items), collectedAt: result.collectedAt };
+    }
     default:
       throw new ProviderError('No provider adapter is implemented for this category.');
   }

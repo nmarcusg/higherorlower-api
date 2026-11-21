@@ -57,7 +57,7 @@ describe('multiplayer presets', () => {
     expect(presetForMode('PVP_SPEED').rulesVersion).toBe('pvp-speed-1.0.0');
     expect(presetForMode('PVP_SCORE_RACE').rulesVersion).toBe('pvp-score-race-1.0.0');
     expect(presetForMode('PVP_SPEED_STREAK').rulesVersion).toBe('pvp-speed-streak-1.0.1');
-    expect(presetForMode('PVP_SPEED_HP').rulesVersion).toBe('pvp-speed-hp-1.0.0');
+    expect(presetForMode('PVP_SPEED_HP').rulesVersion).toBe('pvp-speed-hp-1.0.1');
     expect(new Set([
       presetForMode('PVP_SPEED').rulesVersion,
       presetForMode('PVP_SCORE_RACE').rulesVersion,
@@ -72,7 +72,7 @@ describe('multiplayer presets', () => {
     ]);
     expect(PVP_SPEED_HP_PRESET.maxHp).toBe(100);
     expect(PVP_SPEED_HP_PRESET.wrongDamage).toBe(25);
-    expect(PVP_SPEED_HP_PRESET.healPerCorrect).toBe(0);
+    expect(PVP_SPEED_HP_PRESET.healPerCorrect).toBe(10);
   });
 });
 
@@ -375,7 +375,35 @@ describe('PVP_SPEED_STREAK', () => {
 });
 
 describe('PVP_SPEED_HP', () => {
-  it('applies HP damage, elimination and HP-free correct answers', () => {
+  it('heals correct answers by 10 HP without exceeding 100', () => {
+    const engine = speed({
+      ...PVP_SPEED_HP_PRESET,
+      countdownMs: 0,
+      roundCount: 5,
+      roundDurationMs: 1_000,
+      revealDurationMs: 100,
+    });
+    engine.sweep(0);
+    expect(engine.stateFor('guest', 0).you.hp).toBe(100);
+    let state = engine.stateFor('guest', 0);
+    engine.answer({ actorId: 'guest', questionId: state.question!.id,
+      choice: correctChoiceFor(state) === 'HIGHER' ? 'LOWER' : 'HIGHER',
+      requestId: 'wrong', receivedAt: 100 });
+    engine.sweep(1_000);
+    expect(engine.stateFor('guest', 1_000).you.hp).toBe(75);
+
+    for (const [round, expectedHp] of [[1, 85], [2, 95], [3, 100], [4, 100]] as const) {
+      const start = round * 1_100;
+      engine.sweep(start);
+      state = engine.stateFor('guest', start);
+      engine.answer({ actorId: 'guest', questionId: state.question!.id,
+        choice: correctChoiceFor(state), requestId: `correct-${round}`, receivedAt: start + 100 });
+      engine.sweep(start + 1_000);
+      expect(engine.stateFor('guest', start + 1_000).you.hp).toBe(expectedHp);
+    }
+  });
+
+  it('applies HP damage and elimination', () => {
     const engine = speed({
       ...PVP_SPEED_HP_PRESET,
       countdownMs: 0,

@@ -41,6 +41,7 @@ const EnvSchema = z.object({
   // Live provider import only; fixtures never need these.
   TMDB_API_KEY: z.string().optional(),
   RAWG_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  METRIKA_API_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
   YOUTUBE_API_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
   TWITCH_CLIENT_ID: z.preprocess(emptyToUndefined, z.string().optional()),
   TWITCH_CLIENT_SECRET: z.preprocess(emptyToUndefined, z.string().optional()),
@@ -71,6 +72,7 @@ export type Env = {
   providerKeys: {
     rawg?: string;
     youtube?: string;
+    metrikaApiToken?: string;
     twitchClientId?: string;
     twitchClientSecret?: string;
     spotifyClientId?: string;
@@ -123,6 +125,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     providerKeys: {
       rawg: e.RAWG_API_KEY,
       youtube: e.YOUTUBE_API_KEY,
+      metrikaApiToken: e.METRIKA_API_TOKEN,
       twitchClientId: e.TWITCH_CLIENT_ID,
       twitchClientSecret: e.TWITCH_CLIENT_SECRET,
       spotifyClientId: e.SPOTIFY_CLIENT_ID,

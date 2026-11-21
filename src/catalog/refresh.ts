@@ -1,3 +1,4 @@
+import { MetrikaError } from './metrika';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
 import { isSyntheticPlayset, isValidItemValue, normalizeItemName } from '../playsets/validation';
@@ -119,7 +120,7 @@ export function prepareItems(items: ProviderItem[], maxItems: number): PreparedI
 }
 
 function safeRefreshError(err: unknown): string {
-  if (err instanceof ProviderError || err instanceof RefreshValidationError) {
+  if (err instanceof ProviderError || err instanceof MetrikaError || err instanceof RefreshValidationError) {
     return err.message.slice(0, 500);
   }
   return 'Provider refresh failed.';
@@ -180,6 +181,10 @@ async function refreshOne(
 
   try {
     const dataset = await buildProviderDataset(categoryId, context);
+    const collectedAt = dataset.collectedAt === undefined ? now : Date.parse(dataset.collectedAt);
+    if (!Number.isFinite(collectedAt) || collectedAt > now) {
+      throw new RefreshValidationError('Provider collection timestamp is invalid or in the future.');
+    }
     const prepared = prepareItems(dataset.items, options.maxItems ?? 20);
 
     if (options.dryRun) {
@@ -246,7 +251,7 @@ async function refreshOne(
       await tx.category.update({
         where: { id: categoryId },
         data: {
-          lastRefreshedAt: new Date(now),
+          lastRefreshedAt: new Date(collectedAt),
           lastRefreshStatus: 'SUCCEEDED',
           lastRefreshError: null,
         },
@@ -297,6 +302,11 @@ export async function refreshCatalog(
     timeoutMs: Math.max(1_000, options.timeoutMs ?? 15_000),
     maxItems: Math.min(MAX_ITEMS, Math.max(MIN_ITEMS, options.maxItems ?? 20)),
     tmdbApiKey: env.tmdbApiKey,
+    youtubeApiKey: env.providerKeys.youtube,
+    metrikaApiToken: env.providerKeys.metrikaApiToken,
+    now,
+    twitchClientId: env.providerKeys.twitchClientId,
+    twitchClientSecret: env.providerKeys.twitchClientSecret,
     cache: new Map(),
   };
 

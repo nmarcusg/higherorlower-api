@@ -82,7 +82,7 @@ Pass 1 does not need these, but Pass 6 cannot start without them:
 
 Pass 6/7 froze these defaults and tests:
 PVP_SPEED 5×15s / speed formula; PVP_SCORE_RACE 5 min / +1 / private progression;
-PVP_SPEED_STREAK ×1.25/×1.5 at 3/5 (rules 1.0.1; unreachable ×2/streak-8 tier removed); PVP_SPEED_HP 100 HP / 25 damage / no heal (healing remains unresolved).
+PVP_SPEED_STREAK ×1.25/×1.5 at 3/5 (rules 1.0.1; unreachable ×2/streak-8 tier removed); PVP_SPEED_HP 100 HP / 25 damage / no heal. The later 1.0.1 decision adds 10 HP per correct answer, capped at 100.
 
 ## Document map
 

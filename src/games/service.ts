@@ -131,7 +131,7 @@ export async function createSoloSession(
   ttlDays: number,
 ): Promise<CreateSessionResult> {
   const now = runtime.now();
-  const content = await loadSessionContent(prisma, input.playsetId);
+  const content = await loadSessionContent(prisma, input.playsetId, now);
   if (!content) {
     throw ApiError.notFound('Playset not found or not available.');
   }

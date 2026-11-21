@@ -92,11 +92,11 @@ export const PVP_SPEED_STREAK_PRESET: RoomSettings = Object.freeze({
 export const PVP_SPEED_HP_PRESET: RoomSettings = Object.freeze({
   ...BASE,
   mode: 'PVP_SPEED_HP',
-  rulesVersion: 'pvp-speed-hp-1.0.0',
+  rulesVersion: 'pvp-speed-hp-1.0.1',
   scoringMode: 'hp',
   maxHp: 100,
   wrongDamage: 25,
-  healPerCorrect: 0,
+  healPerCorrect: 10,
 });
 
 const PRESETS: Record<RoomMode, RoomSettings> = {

@@ -74,6 +74,8 @@ unpublish/private/archive, concurrent edit/start consistency, post-start edits.
 
 ## 6. HP and catalog claims corrected
 
+Historical note: HP rules changed in `pvp-speed-hp-1.0.1` to heal 10 HP per correct answer, capped at 100.
+
 - The shipped HP preset remains **no-heal**: 100 HP, 25 damage on wrong/timeout,
   elimination at 0. No attacks/powerups/balancing constants were added.
 - The Messenger proposal for correct-answer healing is recorded as an unresolved

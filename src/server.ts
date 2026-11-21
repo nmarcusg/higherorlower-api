@@ -61,6 +61,7 @@ async function main(): Promise<void> {
   attachRoomSockets(io, {
     prisma,
     runtime: roomRuntime,
+    trustProxy: env.trustProxy,
     limits: {
       maxConnectionsPerIp: env.roomLimits?.maxSocketConnectionsPerIp,
       maxEventsPerSecond: env.roomLimits?.maxEventsPerSecond,

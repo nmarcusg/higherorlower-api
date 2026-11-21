@@ -1,3 +1,4 @@
+import { isPlaysetFresh } from '../catalog/freshness';
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { ApiError } from '../middleware/error-handler';
@@ -209,7 +210,7 @@ async function lockSessionByCode(tx: Tx, code: string): Promise<string | null> {
  * playset metadata and its items are read inside the same start transaction, so
  * the snapshot is one consistent revision.
  */
-async function loadStartContent(tx: Tx, playsetId: string): Promise<SessionContent> {
+async function loadStartContent(tx: Tx, playsetId: string, now: number): Promise<SessionContent> {
   const rows = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT "id" FROM "playsets"
     WHERE "id" = ${playsetId}
@@ -222,6 +223,9 @@ async function loadStartContent(tx: Tx, playsetId: string): Promise<SessionConte
       'This playset is no longer available for guest rooms.',
       'ROOM_CONTENT_UNAVAILABLE',
     );
+  }
+  if (!(await isPlaysetFresh(tx, playsetId, now))) {
+    throw ApiError.conflict('This playset has stale provider data.', 'ROOM_CONTENT_UNAVAILABLE');
   }
   const row = await tx.playset.findUnique({
     where: { id: playsetId },
@@ -519,7 +523,7 @@ export async function startRoom(
           'ROOM_NOT_ENOUGH_PLAYERS',
         );
       }
-      const content = await loadStartContent(tx, session.playsetId);
+      const content = await loadStartContent(tx, session.playsetId, now);
       const snapshot = {
         playsetId: content.playsetId,
         revision: content.revision,
