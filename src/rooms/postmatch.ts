@@ -107,7 +107,14 @@ export async function cancelSoleDisconnectedLobby(
 
 /** Transfer a lobby host immediately when the host is absent. */
 export async function transferLobbyHost(
-  prisma: PrismaClient, sessionId: string, connectedPlayerActorIds: ReadonlySet<string>, now = Date.now(),
+  prisma: PrismaClient,
+  sessionId: string,
+  connectedPlayerActorIds: ReadonlySet<string>,
+  now = Date.now(),
+  getLivePresence?: () => {
+    connectedPlayerActorIds: ReadonlySet<string>;
+    confirmedAbsentHostActorId: string | null;
+  },
 ): Promise<string | null> {
   return prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
@@ -115,9 +122,19 @@ export async function transferLobbyHost(
     `;
     if (!locked.length) return null;
     const session = await tx.gameSession.findUniqueOrThrow({ where: { id: sessionId }, include: { results: true } });
-    if (session.kind !== 'ROOM' || session.status !== 'LOBBY' || connectedPlayerActorIds.has(session.hostActorId)) return null;
+    if (session.kind !== 'ROOM' || session.status !== 'LOBBY') return null;
+    // The runtime supplies presence after the row lock and membership read, so
+    // a reconnect that beat this transaction cannot be overwritten by a stale
+    // connected-player snapshot captured when the socket detached.
+    const livePresence = getLivePresence?.();
+    const connected = livePresence?.connectedPlayerActorIds ?? connectedPlayerActorIds;
+    if (connected.has(session.hostActorId)) return null;
+    const host = session.results.find((result) => result.actorId === session.hostActorId && result.role === 'PLAYER');
+    const confirmedAbsent = host?.status === 'ABANDONED' ||
+      livePresence?.confirmedAbsentHostActorId === session.hostActorId;
+    if (livePresence && !confirmedAbsent) return null;
     const successor = session.results
-      .filter((result) => result.role === 'PLAYER' && result.status === 'ACTIVE' && connectedPlayerActorIds.has(result.actorId) && result.credentialExpiresAt.getTime() > now)
+      .filter((result) => result.role === 'PLAYER' && result.status === 'ACTIVE' && connected.has(result.actorId) && result.credentialExpiresAt.getTime() > now)
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))[0];
     if (!successor) return null;
     await tx.gameSession.update({ where: { id: sessionId }, data: { hostActorId: successor.actorId, hostTokenHash: successor.tokenHash } });

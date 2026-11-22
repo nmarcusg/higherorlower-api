@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { getRoomState, readRoomSettings, recordDisconnect, markDisconnectForfeit, type RoomStateView } from './service';
 import { cancelSoleDisconnectedLobby, transferFinishedHost, transferLobbyHost } from './postmatch';
+import { LOBBY_TTL_MS } from './presets';
 import {
   EngineError,
   SpeedEngine,
@@ -164,6 +165,10 @@ export class RoomRuntime {
   /** Revoked runtime authority, keyed sessionId:actorId, bounded by retryWindowMs. */
   private readonly revokedActors = new Map<string, number>();
   private readonly lobbySockets = new Map<string, Map<string, RoomSocket>>();
+  /** Host identity for currently tracked lobby sockets; absence is never inferred from a new guest attach. */
+  private readonly lobbyHostActorIds = new Map<string, string>();
+  /** Confirmed socket-loss markers, retained so a later guest attach can complete a host handoff. */
+  private readonly lobbyHostLosses = new Map<string, { actorId: string; at: number }>();
   private readonly lobbySpectators = new Map<string, Map<string, RoomSocket>>();
   private readonly lobbySpectatorViews = new Map<string, Map<string, RoomStateView>>();
   private readonly socketOwner = new WeakMap<RoomSocket, { sessionId: string; actorId: string; role?: 'PLAYER' | 'SPECTATOR' }>();
@@ -318,6 +323,7 @@ export class RoomRuntime {
       return;
     }
     const actorId = view.you.actorId;
+    if (view.status !== 'LOBBY') this.clearLobbyHostState(sessionId);
     if (this.isRevoked(sessionId, actorId)) {
       this.failSocket(socket, new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.'));
       return;
@@ -363,8 +369,15 @@ export class RoomRuntime {
       const pending = this.lobbySockets.get(sessionId) ?? new Map<string, RoomSocket>();
       pending.set(actorId, socket);
       this.lobbySockets.set(sessionId, pending);
+      this.lobbyHostActorIds.set(sessionId, view.hostActorId);
+      if (actorId === view.hostActorId && this.lobbyHostLosses.get(sessionId)?.actorId === actorId) {
+        this.lobbyHostLosses.delete(sessionId);
+      }
       this.socketOwner.set(socket, { sessionId, actorId });
-      void transferLobbyHost(this.prisma, sessionId, new Set(pending.keys()), this.now()).catch((err) => this.onFinalizeError?.(err));
+      const hostMembership = view.players.find((player) => player.actorId === view.hostActorId && player.role === 'PLAYER');
+      if (this.lobbyHostLosses.get(sessionId)?.actorId === view.hostActorId || hostMembership?.status === 'ABANDONED') {
+        void this.transferLobbyHostIfConfirmed(sessionId, view.hostActorId).catch((err) => this.onFinalizeError?.(err));
+      }
       socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state: view });
       return;
     }
@@ -502,8 +515,6 @@ export class RoomRuntime {
       const state = this.watchStateFromView(view, this.now());
       socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state });
       socket.emit('room:state', state);
-      const players = this.lobbySockets.get(sessionId);
-      if (players) void transferLobbyHost(this.prisma, sessionId, new Set(players.keys()), this.now()).catch((err) => this.onFinalizeError?.(err));
       return;
     }
     if (room && !('engine' in room) && view.status === 'FINISHED') {
@@ -690,17 +701,20 @@ export class RoomRuntime {
     const pending = this.lobbySockets.get(owner.sessionId);
     if (pending?.get(owner.actorId) === socket) {
       pending.delete(owner.actorId);
+      const confirmedHostLoss = this.lobbyHostActorIds.get(owner.sessionId) === owner.actorId;
+      if (confirmedHostLoss) this.lobbyHostLosses.set(owner.sessionId, { actorId: owner.actorId, at: this.now() });
       // Replacements and running-room initialization are not lobby departures.
       if (!this.stopping && !room && !this.initializations.has(owner.sessionId)) {
         void Promise.resolve().then(async () => {
           if (this.lobbySockets.get(owner.sessionId)?.has(owner.actorId)) return;
           if (await cancelSoleDisconnectedLobby(this.prisma, owner.sessionId, owner.actorId, this.now())) {
             this.closeRoom(owner.sessionId, 'CANCELLED');
-          } else {
-            await transferLobbyHost(this.prisma, owner.sessionId, new Set(this.lobbySockets.get(owner.sessionId)?.keys() ?? []), this.now());
+          } else if (confirmedHostLoss) {
+            await this.transferLobbyHostIfConfirmed(owner.sessionId, owner.actorId);
           }
         }).catch((err) => this.onFinalizeError?.(err));
       }
+      if (pending.size === 0 && !this.lobbyHostLosses.has(owner.sessionId)) this.lobbyHostActorIds.delete(owner.sessionId);
     }
     this.socketOwner.delete(socket);
   }
@@ -776,15 +790,53 @@ export class RoomRuntime {
     }
   }
 
+  private async transferLobbyHostIfConfirmed(sessionId: string, hostActorId: string): Promise<void> {
+    const initialConnected = new Set(this.lobbySockets.get(sessionId)?.keys() ?? []);
+    const successor = await transferLobbyHost(
+      this.prisma,
+      sessionId,
+      initialConnected,
+      this.now(),
+      () => ({
+        connectedPlayerActorIds: new Set(this.lobbySockets.get(sessionId)?.keys() ?? []),
+        confirmedAbsentHostActorId: this.lobbyHostLosses.get(sessionId)?.actorId === hostActorId
+          ? hostActorId
+          : null,
+      }),
+    );
+    if (!successor) return;
+    this.lobbyHostActorIds.set(sessionId, successor);
+    if (this.lobbyHostLosses.get(sessionId)?.actorId === hostActorId) this.lobbyHostLosses.delete(sessionId);
+  }
+
+  private clearLobbyHostState(sessionId: string): void {
+    this.lobbyHostActorIds.delete(sessionId);
+    this.lobbyHostLosses.delete(sessionId);
+  }
+
+  private pruneLobbyHostLosses(now: number): void {
+    for (const [sessionId, loss] of this.lobbyHostLosses) {
+      if (now - loss.at < LOBBY_TTL_MS) continue;
+      this.lobbyHostLosses.delete(sessionId);
+      this.lobbyHostActorIds.delete(sessionId);
+    }
+  }
+
   /** Notify the runtime after an HTTP lobby leave has committed. */
   async notifyLobbyLeave(sessionId: string, actorId: string): Promise<void> {
+    // A player leaving is only a host-loss signal when that player is the
+    // runtime's last known host. Persisted ABANDONED status handles explicit
+    // host leave when this process has not tracked any lobby sockets.
+    if (this.lobbyHostActorIds.get(sessionId) === actorId) {
+      this.lobbyHostLosses.set(sessionId, { actorId, at: this.now() });
+    }
     const socket = this.lobbySockets.get(sessionId)?.get(actorId);
     if (socket) {
       this.lobbySockets.get(sessionId)?.delete(actorId);
       this.socketOwner.delete(socket);
       socket.disconnect(true);
     }
-    await transferLobbyHost(this.prisma, sessionId, new Set(this.lobbySockets.get(sessionId)?.keys() ?? []), this.now());
+    await this.transferLobbyHostIfConfirmed(sessionId, actorId);
   }
 
   leavePostmatchActor(sessionId: string, actorId: string): void {
@@ -793,6 +845,7 @@ export class RoomRuntime {
 
   /** Close a room after HTTP cancellation/end. */
   closeRoom(sessionId: string, status: 'CANCELLED' | 'FINISHED' = 'CANCELLED'): void {
+    this.clearLobbyHostState(sessionId);
     if (this.initializations.has(sessionId)) {
       // The DB lifecycle change is already committed; prevent a late load from
       // publishing the room after this close.
@@ -999,6 +1052,7 @@ export class RoomRuntime {
     }
     // Receipt/terminal/revocation retention is deliberately bounded.
     const now = this.now();
+    this.pruneLobbyHostLosses(now);
     this.cleanupRetired(now);
     this.pruneRevoked(now);
   }

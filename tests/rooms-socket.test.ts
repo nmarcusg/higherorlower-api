@@ -236,6 +236,151 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
     expect(((await res.json()) as RoomState).status).toBe('RUNNING');
   }
 
+  async function waitForLobbyHost(sessionId: string, actorId: string): Promise<void> {
+    const deadline = Date.now() + 8_000;
+    while (Date.now() < deadline) {
+      const session = await prisma.gameSession.findUnique({ where: { id: sessionId }, select: { hostActorId: true } });
+      if (session?.hostActorId === actorId) return;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error('timed out waiting for lobby host transfer');
+  }
+
+  it('keeps the host when a guest socket attaches first, then transfers immediately on host disconnect', async () => {
+    const { host, guest: firstGuest } = await createAndJoin();
+    const secondGuestRes = await post('/api/v1/rooms/join', { code: host.roomCode, nickname: 'Second Guest' });
+    expect(secondGuestRes.status).toBe(200);
+    const secondGuest = await secondGuestRes.json() as RoomCredential;
+    let firstSocket: ClientSocket | undefined;
+    let secondSocket: ClientSocket | undefined;
+    let hostSocket: ClientSocket | undefined;
+    try {
+      // Guests may connect before the host has opened its socket. That is not
+      // evidence the host disconnected and must not transfer ownership.
+      firstSocket = connect(baseUrl, firstGuest.sessionId, firstGuest.gameToken);
+      await once(firstSocket, 'room:attached');
+      secondSocket = connect(baseUrl, secondGuest.sessionId, secondGuest.gameToken);
+      await once(secondSocket, 'room:attached');
+      hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+      await once(hostSocket, 'room:attached');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await prisma.gameSession.findUniqueOrThrow({ where: { id: host.sessionId } })).hostActorId)
+        .toBe(host.state.you.actorId);
+
+      const hostDisconnected = once(hostSocket, 'disconnect');
+      hostSocket.disconnect();
+      await hostDisconnected;
+      await waitForLobbyHost(host.sessionId, firstGuest.state.you.actorId);
+    } finally {
+      firstSocket?.disconnect(); secondSocket?.disconnect(); hostSocket?.disconnect();
+    }
+  }, 15_000);
+
+  it('keeps a confirmed host-loss marker until a guest connects later', async () => {
+    const { host, guest } = await createAndJoin();
+    let hostSocket: ClientSocket | undefined;
+    let guestSocket: ClientSocket | undefined;
+    try {
+      hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+      await once(hostSocket, 'room:attached');
+      const disconnected = once(hostSocket, 'disconnect');
+      hostSocket.disconnect();
+      await disconnected;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await prisma.gameSession.findUniqueOrThrow({ where: { id: host.sessionId } })).hostActorId)
+        .toBe(host.state.you.actorId);
+
+      guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+      await once(guestSocket, 'room:attached');
+      await waitForLobbyHost(host.sessionId, guest.state.you.actorId);
+    } finally {
+      hostSocket?.disconnect(); guestSocket?.disconnect();
+    }
+  }, 15_000);
+
+  it('elects a connected guest after an explicit host leave even when nobody was connected at leave time', async () => {
+    const { host, guest } = await createAndJoin();
+    const left = await post(`/api/v1/rooms/${host.sessionId}/leave`, {}, host.gameToken);
+    expect(left.status).toBe(200);
+    let guestSocket: ClientSocket | undefined;
+    try {
+      guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+      await once(guestSocket, 'room:attached');
+      await waitForLobbyHost(host.sessionId, guest.state.you.actorId);
+    } finally {
+      guestSocket?.disconnect();
+    }
+  }, 15_000);
+
+  it('does not apply a stale detach transfer when the host reconnects before the locked DB update', async () => {
+    const { host, guest } = await createAndJoin();
+    let hostSocket: ClientSocket | undefined;
+    let guestSocket: ClientSocket | undefined;
+    const internals = roomRuntime as unknown as { prisma: PrismaClient };
+    const realPrisma = internals.prisma;
+    let reachedTransferRead!: () => void;
+    let releaseTransferRead!: () => void;
+    const transferReadReached = new Promise<void>((resolve) => { reachedTransferRead = resolve; });
+    const transferReadGate = new Promise<void>((resolve) => { releaseTransferRead = resolve; });
+    let gateOnce = true;
+    const delayedPrisma = new Proxy(prisma, {
+      get(target, property) {
+        if (property === '$transaction') {
+          return (callback: (tx: unknown) => Promise<unknown>, ...args: unknown[]) =>
+            (target.$transaction as (...values: unknown[]) => Promise<unknown>)(async (tx: unknown) => {
+              const delayedTx = new Proxy(tx as object, {
+                get(txTarget, txProperty) {
+                  if (txProperty !== 'gameSession') {
+                    const value = Reflect.get(txTarget, txProperty, txTarget);
+                    return typeof value === 'function' ? value.bind(txTarget) : value;
+                  }
+                  const model = Reflect.get(txTarget, txProperty, txTarget) as object;
+                  return new Proxy(model, {
+                    get(modelTarget, method) {
+                      const value = Reflect.get(modelTarget, method, modelTarget);
+                      if (!['findUnique', 'findUniqueOrThrow'].includes(String(method)) || typeof value !== 'function') return value;
+                      return async (...queryArgs: unknown[]) => {
+                        const row = await value.apply(modelTarget, queryArgs);
+                        const query = queryArgs[0] as { include?: { results?: unknown } } | undefined;
+                        if (gateOnce && query?.include?.results) {
+                          gateOnce = false;
+                          reachedTransferRead();
+                          await transferReadGate;
+                        }
+                        return row;
+                      };
+                    },
+                  });
+                },
+              });
+              return callback(delayedTx);
+            }, ...args);
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as PrismaClient;
+    try {
+      internals.prisma = delayedPrisma;
+      hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+      guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+      await Promise.all([once(hostSocket, 'room:attached'), once(guestSocket, 'room:attached')]);
+
+      hostSocket.disconnect();
+      await transferReadReached;
+      hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+      await once(hostSocket, 'room:attached');
+      releaseTransferRead();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await prisma.gameSession.findUniqueOrThrow({ where: { id: host.sessionId } })).hostActorId)
+        .toBe(host.state.you.actorId);
+    } finally {
+      releaseTransferRead();
+      internals.prisma = realPrisma;
+      hostSocket?.disconnect(); guestSocket?.disconnect();
+    }
+  }, 15_000);
+
   async function shortenRace(roomId: string): Promise<void> {
     const session = await prisma.gameSession.findUniqueOrThrow({ where: { id: roomId } });
     await prisma.gameSession.update({
