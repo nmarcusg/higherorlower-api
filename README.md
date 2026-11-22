@@ -242,8 +242,8 @@ leaderboard; see [the roster notes](src/catalog/data/README.md). TMDB
 popular-movie pagination is bounded and backfills invalid or duplicate results.
 SteamSpy game ratings use eligible titles with at least 50 reviews from its
 activity pool, rather than selecting only the highest ratings. The hosted catalog currently has seven real 100-item categories, two degraded
-SteamSpy categories with synthetic content, and two unavailable categories
-(monthly listeners and Twitch followers). All 11 real-data categories remain a release gate; see the
+SteamSpy categories with synthetic content, one unavailable category
+(monthly listeners), and 50 real Twitch follower items after the scoped live refresh on 2026-11-22. All 11 real-data categories remain a release gate; see the
 [frontend handoff](docs/FRONTEND_HANDOFF.md).
 
 - `SUPPORTED` — playable real content, adapter and provider credentials present,
@@ -260,7 +260,7 @@ time. DecAPI supplies no collection timestamp, so Twitch uses request start minu
 and room starts; existing session snapshots remain frozen. Catalog reads never
 call a provider, and public previews never include numeric values.
 
-Metrika is called only during catalog refresh, uses sequential batches of at most 10 approved Spotify identities with 650 ms between requests, and requires fresh provider `collected_at` timestamps. Failures preserve the existing playset and last successful refresh time. When `METRIKA_API_TOKEN` is unset, an explicitly configured `MONTHLY_LISTENERS_SNAPSHOT_PATH` remains available as a reviewed local fallback; snapshot provenance and observation dates are retained. See the [snapshot instructions](docs/monthly-listeners-snapshot.md). DecAPI is a public follower-count source with at most 50 requests per refresh and no token; direct connectivity timed out on 2026-11-22, so live results remain unverified. Verify `/version` matches this checkout before hosted acceptance; the previous fully accepted baseline was `a5008a9`.
+Metrika is called only during catalog refresh, uses sequential batches of at most 10 approved Spotify identities with 650 ms between requests, and requires fresh provider `collected_at` timestamps. Failures preserve the existing playset and last successful refresh time. When `METRIKA_API_TOKEN` is unset, an explicitly configured `MONTHLY_LISTENERS_SNAPSHOT_PATH` remains available as a reviewed local fallback; snapshot provenance and observation dates are retained. See the [snapshot instructions](docs/monthly-listeners-snapshot.md). DecAPI is a public follower-count source with at most 50 sequential requests per refresh and no token. A live hosted Twitch refresh completed on 2026-11-22: the category has 50 items, all labeled with the real DecAPI source, and all 50 pass basic playability checks. Refresh it at least every 12 days to keep ahead of the 14-day freshness limit; a manual recurring reminder and scoped CLI refresh add no hosting or provider charges. See [Twitch refresh maintenance](docs/twitch-maintenance.md). Verify `/version` matches this checkout before hosted acceptance; the previous fully accepted baseline was `a5008a9`.
 
 Catalog refresh stores items in the database, and each game uses its frozen session snapshot. Gameplay makes zero external provider calls, including with five concurrent players.
 

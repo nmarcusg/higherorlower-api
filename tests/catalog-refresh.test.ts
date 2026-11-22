@@ -12,6 +12,7 @@ import { createSoloSession, getSessionState } from '../src/games/service';
 import { GameRuntime } from '../src/games/runtime';
 import { hashToken } from '../src/middleware/game-auth';
 import { seedSyntheticFixtures } from '../prisma/seed';
+import youtubeCatalog from '../src/catalog/data/youtube-channel-catalog.json';
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 
@@ -201,6 +202,23 @@ describe('provider adapters', () => {
     expect(pages).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
+  it('fills a 200-item TMDB popular pool from a bounded page range', async () => {
+    const pages: number[] = [];
+    const fetcher: FetchLike = async (url) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      pages.push(page);
+      const results = Array.from({ length: 20 }, (_, index) => {
+        const id = (page - 1) * 20 + index + 1;
+        return { id, title: `Movie ${id}`, vote_average: 5 + (id % 5), release_date: '2020-01-01' };
+      });
+      return { ok: true, status: 200, json: async () => ({ results, total_pages: 20 }) };
+    };
+    const dataset = await buildProviderDataset('movie-rating', context(fetcher, 200));
+    expect(dataset.items).toHaveLength(200);
+    expect(pages).toEqual(Array.from({ length: 10 }, (_, index) => index + 1));
+    expect(dataset.items[199]?.name).toBe('Movie 200');
+  });
+
   it('keeps remakes from different years and backfills same-year normalized duplicates', async () => {
     const rows = [
       { id: 1, title: 'The Film', release_date: '1980-01-01', vote_average: 7 },
@@ -246,12 +264,14 @@ describe('provider adapters', () => {
       requests.push({ url, init });
       return { ok: true, status: 200, json: async () => url.includes('oauth2')
         ? { access_token: 'token' }
-        : [{ name: 'Game', first_release_date: 86400, cover: { url: '//images.igdb.com/igdb/image/upload/t_thumb/test.jpg' } }] };
+        : Array.from({ length: 200 }, (_, index) => ({ name: `Game ${index}`, first_release_date: (index + 1) * 86400, cover: { url: '//images.igdb.com/igdb/image/upload/t_thumb/test.jpg' } })) };
     };
-    const result = await buildProviderDataset('game-release-date', { ...context(fetcher), twitchClientId: 'id', twitchClientSecret: 'secret' });
+    const result = await buildProviderDataset('game-release-date', { ...context(fetcher, 200), twitchClientId: 'id', twitchClientSecret: 'secret' });
     expect(requests).toHaveLength(2);
     expect(requests[1]?.init?.method).toBe('POST');
-    expect(result.items[0]).toMatchObject({ name: 'Game', value: 1, displayValue: '1970-01-02', sourceYear: 1970 });
+    expect(requests[1]?.init?.body).toContain('limit 200;');
+    expect(result.items).toHaveLength(200);
+    expect(result.items[0]).toMatchObject({ name: 'Game 0', value: 1, displayValue: '1970-01-02', sourceYear: 1970 });
   });
 
   it('filters hidden YouTube subscriber counts and unknown identities', async () => {
@@ -265,6 +285,38 @@ describe('provider adapters', () => {
     };
     const result = await buildProviderDataset('youtube-subscribers', { ...context(fetcher, 1), youtubeApiKey: 'key' });
     expect(result.items).toMatchObject([{ name: 'Visible', value: 1234 }]);
+  });
+
+  it('returns the most-subscribed 200 channels within the bounded discovery roster', async () => {
+    const orderById = new Map(youtubeCatalog.items.map((item, index) => [item.channelId, index]));
+    const requestedBatches: string[][] = [];
+    const fetcher: FetchLike = async (url) => {
+      const ids = new URL(url).searchParams.get('id')!.split(',');
+      requestedBatches.push(ids);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ items: ids.map((id) => {
+          const index = orderById.get(id)!;
+          return {
+            id,
+            snippet: { title: `Channel ${index}`, thumbnails: {} },
+            statistics: { subscriberCount: String(youtubeCatalog.items.length - index) },
+          };
+        }) }),
+      };
+    };
+    const result = await buildProviderDataset('youtube-subscribers', {
+      ...context(fetcher, 200),
+      youtubeApiKey: 'key',
+    });
+
+    expect(requestedBatches).toHaveLength(Math.ceil(youtubeCatalog.items.length / 50));
+    expect(requestedBatches.flat()).toHaveLength(youtubeCatalog.items.length);
+    expect(result.items).toHaveLength(200);
+    expect(result.items[0]).toMatchObject({ name: 'Channel 0', value: youtubeCatalog.items.length });
+    expect(result.items[199]).toMatchObject({ name: 'Channel 199', value: youtubeCatalog.items.length - 199 });
+    expect(result.items.map((item) => item.value)).toEqual([...result.items.map((item) => item.value)].sort((a, b) => b - a));
   });
 
   it('uses dated MusicBrainz snapshots and only complete dates', async () => {
@@ -365,7 +417,7 @@ describe.skipIf(!hasDb)('catalog refresh against PostgreSQL', () => {
       dryRun: true,
       maxItems: 5,
     });
-    expect(outcome[0]).toMatchObject({ action: 'would-create' });
+    expect(outcome[0]).toMatchObject({ action: 'would-create', itemCount: 2 });
     expect(await prisma.playset.findUnique({ where: { id: 'system-movies-release-date' } })).toBeNull();
   });
 

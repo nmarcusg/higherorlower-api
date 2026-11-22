@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Higher or Lower catalog maintenance
+
+[Timer]
+OnCalendar=*-*-* 06:15:00 Asia/Manila
+Persistent=true
+RandomizedDelaySec=5m
+Unit=higher-or-lower-catalog@daily.service
+
+[Install]
+WantedBy=timers.target

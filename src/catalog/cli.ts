@@ -2,6 +2,7 @@ import '../bootstrap-env';
 import { PrismaClient } from '@prisma/client';
 import { loadEnv } from '../env';
 import { CATEGORY_DEFINITIONS } from './definitions';
+import { popular200Selection } from './cli-options';
 import { refreshCatalog } from './refresh';
 import { seedCatalogDefinitions } from './service';
 
@@ -23,9 +24,12 @@ function usage(): void {
       '  catalog:list',
       '  catalog:init',
       '  catalog:refresh --all [--dry-run] [--force] [--max-items 100] [--timeout-ms 15000]',
+      '  Optional --min-items N prevents publishing an underfilled provider result.',
       '  Default: 100 items; Twitch uses the 50-entry reviewed leaderboard seed.',
+      '  catalog:refresh --popular-200 [--dry-run] [--force] [--timeout-ms 15000]',
+      '  Bounded preset: TMDB popular movies, IGDB rating-count-ranked games, and YouTube channels ranked within the checked-in discovery roster (not a global top-200 claim).',
       '  Monthly listeners use bounded Metrika batches during catalog refresh.',
-      '  catalog:refresh --category <id> [--category <id> ...] [--dry-run] [--force]',
+      '  catalog:refresh --category <id> [--category <id> ...] [--min-items N] [--dry-run] [--force]',
       '',
     ].join('\n'),
   );
@@ -53,6 +57,10 @@ function optionValue(argv: string[], name: string): string | undefined {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
+function hasOption(argv: string[], name: string): boolean {
+  return argv.some((arg) => arg === name || arg.startsWith(`${name}=`));
+}
+
 function categoryArgs(argv: string[]): string[] {
   const categories: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
@@ -69,9 +77,15 @@ function categoryArgs(argv: string[]): string[] {
 }
 
 async function refresh(argv: string[]): Promise<number> {
+  const popular200 = popular200Selection(argv);
+  if (popular200 && 'error' in popular200) {
+    process.stderr.write(`${popular200.error}\n`);
+    usage();
+    return 2;
+  }
   const all = hasFlag(argv, '--all');
   const categories = categoryArgs(argv);
-  if (!all && categories.length === 0) {
+  if (!popular200 && !all && categories.length === 0) {
     usage();
     return 2;
   }
@@ -80,12 +94,15 @@ async function refresh(argv: string[]): Promise<number> {
   const prisma = new PrismaClient();
   try {
     const outcomes = await refreshCatalog(prisma, env, {
-      categories: all ? 'all' : categories,
+      categories: popular200
+        ? [...popular200.categories]
+        : all ? 'all' : categories,
       dryRun: hasFlag(argv, '--dry-run'),
       force: hasFlag(argv, '--force'),
-      maxItems: optionValue(argv, '--max-items')
+      maxItems: popular200 ? popular200.maxItems : optionValue(argv, '--max-items')
         ? Number(optionValue(argv, '--max-items'))
         : undefined,
+      minItems: hasOption(argv, '--min-items') ? Number(optionValue(argv, '--min-items')) : undefined,
       timeoutMs: optionValue(argv, '--timeout-ms')
         ? Number(optionValue(argv, '--timeout-ms'))
         : undefined,

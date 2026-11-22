@@ -366,9 +366,9 @@ async function buildIgdb(ctx: ProviderContext): Promise<ProviderDataset> {
 async function buildYoutube(ctx: ProviderContext): Promise<ProviderDataset> {
   if (!ctx.youtubeApiKey) throw new ProviderError('YOUTUBE_API_KEY is not configured.');
   const ids = youtubeCatalog.items.map((item) => item.channelId);
-  const items: ProviderItem[] = [];
+  const candidates: Array<ProviderItem & { order: number }> = [];
   const seen = new Set<string>();
-  for (let i = 0; i < ids.length && items.length < ctx.maxItems; i += 50) {
+  for (let i = 0; i < ids.length; i += 50) {
     const batch = ids.slice(i, i + 50);
     const params = new URLSearchParams({ part: 'snippet,statistics', id: batch.join(','), key: ctx.youtubeApiKey });
     const payload = asRecord(await readJson(ctx, `https://www.googleapis.com/youtube/v3/channels?${params}`));
@@ -380,9 +380,22 @@ async function buildYoutube(ctx: ProviderContext): Promise<ProviderDataset> {
       const thumbnails = asRecord(snippet.thumbnails), thumbnail = asRecord(thumbnails?.high) ?? asRecord(thumbnails?.medium) ?? asRecord(thumbnails?.default);
       const image = typeof thumbnail?.url === 'string' && /^https:\/\//.test(thumbnail.url) ? thumbnail.url : null;
       seen.add(row.id);
-      items.push({ name: snippet.title, value: count, displayValue: `${count.toLocaleString('en-US')} subscribers`, imageUrl: image, sourceLabel: 'YouTube subscriber count', sourceYear: null });
-      if (items.length >= ctx.maxItems) break;
+      candidates.push({ name: snippet.title, value: count, displayValue: `${count.toLocaleString('en-US')} subscribers`, imageUrl: image, sourceLabel: 'YouTube subscriber count', sourceYear: null, order: i + batch.indexOf(row.id) });
     }
+  }
+  // The local 263-ID list is search-discovered, not a global ranking. Select
+  // the most-subscribed valid channels within that bounded roster, with the
+  // roster order preserving deterministic ties.
+  candidates.sort((a, b) => b.value - a.value || a.order - b.order);
+  const items: ProviderItem[] = [];
+  const seenNames = new Set<string>();
+  for (const item of candidates) {
+    const key = normalizeItemName(item.name).toLowerCase();
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
+    const { order: _order, ...providerItem } = item;
+    items.push(providerItem);
+    if (items.length >= ctx.maxItems) break;
   }
   return datasetFor('youtube-subscribers', items);
 }

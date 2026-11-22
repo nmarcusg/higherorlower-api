@@ -1,0 +1,15 @@
+[Unit]
+Description=Higher or Lower %i catalog refresh (user workstation)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/repos/higher_or_lower_api
+# Adjust this to the absolute Node.js 22+ path on the workstation.
+ExecStart=/usr/bin/node %h/repos/higher_or_lower_api/scripts/catalog-maintenance.mjs --%i-only
+Environment=CATALOG_PROVIDER_ENV_FILE=%h/.config/higher-or-lower/providers.env
+Environment=TZ=Asia/Manila
+UMask=0077
+TimeoutStartSec=3h
+NoNewPrivileges=true

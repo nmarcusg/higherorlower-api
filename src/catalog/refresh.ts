@@ -36,6 +36,7 @@ export interface RefreshOptions {
   dryRun?: boolean;
   force?: boolean;
   maxItems?: number;
+  minItems?: number;
   timeoutMs?: number;
   fetchImpl?: FetchLike;
   now?: number;
@@ -65,11 +66,14 @@ interface PreparedItems {
  * (popularity/rank), and keeping the year preserves remakes. Invalid values or
  * labels fail the whole category rather than silently dropping content.
  */
-export function prepareItems(items: ProviderItem[], maxItems: number): PreparedItems {
+export function prepareItems(items: ProviderItem[], maxItems: number, minItems = MIN_ITEMS): PreparedItems {
   if (!Number.isInteger(maxItems) || maxItems < MIN_ITEMS || maxItems > MAX_ITEMS) {
     throw new RefreshValidationError(
       `maxItems must be an integer between ${MIN_ITEMS} and ${MAX_ITEMS}.`,
     );
+  }
+  if (!Number.isInteger(minItems) || minItems < MIN_ITEMS || minItems > maxItems) {
+    throw new RefreshValidationError(`minItems must be an integer between ${MIN_ITEMS} and maxItems (${maxItems}).`);
   }
 
   const seen = new Set<string>();
@@ -112,8 +116,8 @@ export function prepareItems(items: ProviderItem[], maxItems: number): PreparedI
   }
 
   const bounded = prepared.slice(0, maxItems);
-  if (bounded.length < MIN_ITEMS) {
-    throw new RefreshValidationError('Provider returned fewer than two usable items.');
+  if (bounded.length < minItems) {
+    throw new RefreshValidationError(`Provider returned ${bounded.length} usable items; at least ${minItems} are required.`);
   }
   if (new Set(bounded.map((item) => item.value)).size < 2) {
     throw new RefreshValidationError('Provider returned fewer than two distinct values.');
@@ -188,7 +192,7 @@ async function refreshOne(
     if (!Number.isFinite(collectedAt) || collectedAt > now) {
       throw new RefreshValidationError('Provider collection timestamp is invalid or in the future.');
     }
-    const prepared = prepareItems(dataset.items, context.maxItems);
+    const prepared = prepareItems(dataset.items, context.maxItems, options.minItems ?? MIN_ITEMS);
 
     if (options.dryRun) {
       const existing = await prisma.playset.findUnique({
@@ -313,6 +317,19 @@ export async function refreshCatalog(
     twitchClientSecret: env.providerKeys.twitchClientSecret,
     cache: new Map(),
   };
+
+  const minItems = options.minItems ?? MIN_ITEMS;
+  if (!Number.isInteger(minItems) || minItems < MIN_ITEMS || minItems > MAX_ITEMS) {
+    throw new RefreshValidationError(`minItems must be an integer between ${MIN_ITEMS} and ${MAX_ITEMS}.`);
+  }
+  for (const id of ids) {
+    const effectiveMaxItems = options.maxItems === undefined && id === 'twitch-followers'
+      ? 60
+      : context.maxItems;
+    if (minItems > effectiveMaxItems) {
+      throw new RefreshValidationError(`minItems (${minItems}) cannot exceed maxItems (${effectiveMaxItems}) for ${id}.`);
+    }
+  }
 
   const outcomes: RefreshOutcome[] = [];
   for (const id of ids) {
