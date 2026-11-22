@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLOUD_ENV_FILE = path.join(REPO_ROOT, '.env.cloud');
-const PROVIDER_ENV_KEYS = ['TMDB_API_KEY', 'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'YOUTUBE_API_KEY'];
+const PROVIDER_ENV_KEYS = ['TMDB_API_KEY', 'TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET', 'YOUTUBE_API_KEY', 'METRIKA_API_TOKEN'];
 const DAILY_CATEGORIES = [
   { id: 'game-rating', minItems: 90 },
   { id: 'game-player-count', minItems: 90 },
@@ -35,6 +35,11 @@ const WEEKLY_CATEGORIES = [
   { id: 'movie-gross-revenue', key: 'TMDB_API_KEY', maxItems: 200, minItems: 180 },
   { id: 'game-release-date', keys: ['TWITCH_CLIENT_ID', 'TWITCH_CLIENT_SECRET'], maxItems: 200, minItems: 180 },
   { id: 'youtube-subscribers', key: 'YOUTUBE_API_KEY', maxItems: 200, minItems: 180 },
+];
+// A 200-item Metrika refresh makes twenty batched requests. Run it once after
+// the free quota resets, rather than consuming the allowance every week.
+const MONTHLY_CATEGORIES = [
+  { id: 'music-monthly-listeners', key: 'METRIKA_API_TOKEN', maxItems: 200, minItems: 180 },
 ];
 const DEFAULT_LOCK_FILE = path.join(os.tmpdir(), `higher-lower-catalog-maintenance-${process.getuid?.() ?? 'user'}.lock`);
 const MAX_CATEGORY_RUNTIME_MS = 20 * 60 * 1000;
@@ -62,7 +67,7 @@ function hasFlag(args, name) {
 
 function help() {
   process.stdout.write([
-    'Usage: node scripts/catalog-maintenance.mjs [--daily-only|--weekly-only] [--plan-only] [--dry-run] [--date YYYY-MM-DD] [--provider-env PATH]',
+    'Usage: node scripts/catalog-maintenance.mjs [--daily-only|--weekly-only|--monthly-only] [--plan-only] [--dry-run] [--date YYYY-MM-DD] [--provider-env PATH]',
     '  --plan-only   Show the chosen categories without database/provider access.',
     '  --dry-run     Run provider requests and importer validation without database writes.',
     '  --date        Plan-only calendar override for checking daily/weekly scheduling.',
@@ -155,7 +160,8 @@ function localDate(dateOverride) {
 
 function buildPlan(date, mode) {
   const weeklyDay = mode === 'weekly' || (mode === 'automatic' && date.getDay() === 1);
-  const includeDaily = mode !== 'weekly';
+  const monthlyDay = mode === 'monthly' || (mode === 'automatic' && date.getDate() === 1);
+  const includeDaily = mode !== 'weekly' && mode !== 'monthly';
   const categories = includeDaily
     ? DAILY_CATEGORIES.map((category) => ({ ...category, force: true, cadence: 'daily' }))
     : [];
@@ -169,7 +175,16 @@ function buildPlan(date, mode) {
       }
     }
   }
-  return { categories, skipped, weeklyDay };
+  if (monthlyDay) {
+    for (const category of MONTHLY_CATEGORIES) {
+      if (credentialConfigured(category)) {
+        categories.push({ ...category, force: true, cadence: 'monthly' });
+      } else {
+        skipped.push(category.id);
+      }
+    }
+  }
+  return { categories, skipped, weeklyDay, monthlyDay };
 }
 
 function localDateLabel(date) {
@@ -282,11 +297,14 @@ function main() {
   const dryRun = hasFlag(args, '--dry-run');
   const dailyOnly = hasFlag(args, '--daily-only');
   const weeklyOnly = hasFlag(args, '--weekly-only');
-  if (dailyOnly && weeklyOnly) fail('Choose only one of --daily-only or --weekly-only.');
+  const monthlyOnly = hasFlag(args, '--monthly-only');
+  if ([dailyOnly, weeklyOnly, monthlyOnly].filter(Boolean).length > 1) {
+    fail('Choose only one of --daily-only, --weekly-only, or --monthly-only.');
+  }
   const dateOverride = optionValue(args, '--date');
   if (dateOverride && !planOnly) fail('--date is permitted only with --plan-only.');
   if (planOnly && dryRun) fail('Choose either --plan-only or --dry-run.');
-  const allowed = new Set(['--plan-only', '--dry-run', '--daily-only', '--weekly-only']);
+  const allowed = new Set(['--plan-only', '--dry-run', '--daily-only', '--weekly-only', '--monthly-only']);
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--date' || arg === '--provider-env') {
@@ -301,9 +319,11 @@ function main() {
 
   loadConfiguration(args);
   const date = localDate(dateOverride);
-  const mode = weeklyOnly ? 'weekly' : dailyOnly ? 'daily' : 'automatic';
+  const mode = monthlyOnly ? 'monthly' : weeklyOnly ? 'weekly' : dailyOnly ? 'daily' : 'automatic';
   const plan = buildPlan(date, mode);
-  const cadence = mode === 'automatic' ? (plan.weeklyDay ? 'daily+weekly' : 'daily') : mode;
+  const cadence = mode === 'automatic'
+    ? `${plan.weeklyDay ? 'daily+weekly' : 'daily'}${plan.monthlyDay ? '+monthly' : ''}`
+    : mode;
   log(`date=${localDateLabel(date)} cadence=${cadence}`);
   if (planOnly) {
     log('plan-only: no database connection or provider request will be made.');
@@ -311,7 +331,7 @@ function main() {
       const maximum = category.maxItems ? `, max ${category.maxItems}` : '';
       log(`planned ${category.cadence}: ${category.id} (min ${category.minItems}${maximum}, single-category --force)`);
     }
-    for (const id of plan.skipped) log(`skipped weekly: ${id} (provider credentials not configured)`);
+    for (const id of plan.skipped) log(`skipped: ${id} (provider credentials not configured)`);
     return;
   }
 

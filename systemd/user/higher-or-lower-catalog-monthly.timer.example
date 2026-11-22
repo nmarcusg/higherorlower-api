@@ -1,0 +1,12 @@
+[Unit]
+Description=Monthly Higher or Lower catalog maintenance
+
+[Timer]
+# Metrika's free quota resets on the first day of the month.
+OnCalendar=*-*-01 08:15:00 Asia/Manila
+Persistent=true
+RandomizedDelaySec=5m
+Unit=higher-or-lower-catalog@monthly.service
+
+[Install]
+WantedBy=timers.target

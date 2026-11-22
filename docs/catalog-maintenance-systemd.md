@@ -15,6 +15,11 @@ provider keys are configured, requesting up to 200 items with a minimum of 180
 for each. Missing weekly provider keys cause that category to be logged as
 skipped.
 
+The monthly job refreshes `music-monthly-listeners` on the first day of the
+month, shortly after Metrika's free-tier quota reset. It requests 200 items in
+twenty batches of ten and requires at least 180 valid, freshly collected items
+before it can replace the prior set.
+
 This is workstation maintenance: the computer must be powered on, connected to
 the network, and running the user's systemd manager at the scheduled time. The
 user timer does not run while the user manager is stopped. No linger setting is
@@ -34,7 +39,8 @@ timestamp.
 The default `.env.cloud` at the repository root is the authoritative database
 configuration. Optional provider credentials may be placed in
 `~/.config/higher-or-lower/providers.env`; only `TMDB_API_KEY`,
-`TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, and `YOUTUBE_API_KEY` are read from
+`TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `YOUTUBE_API_KEY`, and
+`METRIKA_API_TOKEN` are read from
 that file. It must be outside the repository, owned by the current user, and
 mode `0600`. The private file cannot override database settings. Do not put
 credentials in the unit files.
@@ -72,6 +78,7 @@ chmod 700 ~/.config/higher-or-lower
 install -m 600 /home/nico/repos/higher_or_lower_api/systemd/user/higher-or-lower-catalog@.service.example ~/.config/systemd/user/higher-or-lower-catalog@.service
 install -m 600 /home/nico/repos/higher_or_lower_api/systemd/user/higher-or-lower-catalog-daily.timer.example ~/.config/systemd/user/higher-or-lower-catalog-daily.timer
 install -m 600 /home/nico/repos/higher_or_lower_api/systemd/user/higher-or-lower-catalog-weekly.timer.example ~/.config/systemd/user/higher-or-lower-catalog-weekly.timer
+install -m 600 /home/nico/repos/higher_or_lower_api/systemd/user/higher-or-lower-catalog-monthly.timer.example ~/.config/systemd/user/higher-or-lower-catalog-monthly.timer
 ```
 
 Create the optional provider file only if those categories should be refreshed;
@@ -82,21 +89,21 @@ When ready, reload and enable the timers explicitly:
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now higher-or-lower-catalog-daily.timer higher-or-lower-catalog-weekly.timer
+systemctl --user enable --now higher-or-lower-catalog-daily.timer higher-or-lower-catalog-weekly.timer higher-or-lower-catalog-monthly.timer
 ```
 
 Inspect activity and logs with:
 
 ```bash
 systemctl --user list-timers 'higher-or-lower-catalog-*'
-systemctl --user status higher-or-lower-catalog@daily.service higher-or-lower-catalog@weekly.service
-journalctl --user -u higher-or-lower-catalog@daily.service -u higher-or-lower-catalog@weekly.service --since today
+systemctl --user status higher-or-lower-catalog@daily.service higher-or-lower-catalog@weekly.service higher-or-lower-catalog@monthly.service
+journalctl --user -u higher-or-lower-catalog@daily.service -u higher-or-lower-catalog@weekly.service -u higher-or-lower-catalog@monthly.service --since today
 ```
 
 To stop or remove the schedule:
 
 ```bash
-systemctl --user disable --now higher-or-lower-catalog-daily.timer higher-or-lower-catalog-weekly.timer
+systemctl --user disable --now higher-or-lower-catalog-daily.timer higher-or-lower-catalog-weekly.timer higher-or-lower-catalog-monthly.timer
 ```
 
 ## Status and failure handling
