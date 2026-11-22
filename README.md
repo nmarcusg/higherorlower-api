@@ -98,7 +98,7 @@ session creation, scoring, or catalog reads.
 | `RATE_LIMIT_ANSWER_MAX` | no | `600` | Answer submissions per window per IP. |
 | `LOG_LEVEL` | no | `info` | pino level. |
 | `TRUST_PROXY` | no | `0` | Trusted proxy hops (`1` only after confirming one trusted proxy hop). |
-| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `20` | Concurrent Socket.IO connections per IP. |
+| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `40` | Concurrent Socket.IO connections per IP. |
 | `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
 | `BUILD_COMMIT` | no | — | Fallback deployed SHA for `GET /version` when `RENDER_GIT_COMMIT` is absent. |
 | `BUILD_TIME` | no | — | Optional ISO-8601 build timestamp exposed by `GET /version`. |

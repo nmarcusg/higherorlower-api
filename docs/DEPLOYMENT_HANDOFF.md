@@ -87,7 +87,7 @@ and does not treat a successful cold start as a failure.
 | `RATE_LIMIT_ANSWER_MAX` / `RATE_LIMIT_READ_MAX` | no | `600` / `1200` | Per-actor answer/read budgets. |
 | `LOG_LEVEL` | no | `info` | pino level. |
 | `TRUST_PROXY` | production | `0` | Set `1` only after confirming one trusted proxy hop. |
-| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `20` | Concurrent Socket.IO connections per IP. |
+| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `40` | Concurrent Socket.IO connections per IP. |
 | `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | creator routes | — | Public anon/publishable key only; never service role. |
 | `TMDB_API_KEY` | catalog refresh | — | TMDB categories need it to become `SUPPORTED`. |
