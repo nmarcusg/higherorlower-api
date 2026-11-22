@@ -174,6 +174,8 @@ export class RoomRuntime {
   private readonly socketOwner = new WeakMap<RoomSocket, { sessionId: string; actorId: string; role?: 'PLAYER' | 'SPECTATOR' }>();
   private readonly standingsTimers = new Map<ActiveRoom, NodeJS.Timeout>();
   private readonly watchTimers = new Map<ActiveRoom, NodeJS.Timeout>();
+  /** Last public spectator projection sent per live room (serverNow is excluded). */
+  private readonly watchStateSignatures = new WeakMap<ActiveRoom, string>();
   private timer: NodeJS.Timeout | null = null;
   private stopping = false;
 
@@ -1315,15 +1317,19 @@ export class RoomRuntime {
     const timer = setTimeout(() => {
       this.watchTimers.delete(room);
       const state = this.spectatorEngineState(room, this.now());
+      const signature = JSON.stringify({ ...(state as Record<string, unknown>), serverNow: undefined });
+      if (signature === this.watchStateSignatures.get(room)) return;
+      this.watchStateSignatures.set(room, signature);
       for (const socket of room.spectators.values()) socket.emit('room:state', state);
-    }, 100);
+    }, 500);
     timer.unref();
     this.watchTimers.set(room, timer);
   }
 
   private spectatorEngineState(room: ActiveRoom, now: number): unknown {
-    const standings = room.engine.standings();
-    return { ...room.engine.watchState(now), readOnly: true,
+    const engineState = room.engine.watchState(now);
+    const standings = engineState.standings;
+    return { ...engineState, readOnly: true,
       ...(room.terminalStatus ? { status: room.terminalStatus, phase: room.terminalStatus } : {}),
       you: null, players: standings.map((p) => ({
       actorId: p.actorId, nickname: p.nickname, score: p.score, eliminated: p.eliminated,
