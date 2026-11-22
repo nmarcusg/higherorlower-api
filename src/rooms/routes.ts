@@ -21,6 +21,7 @@ import {
   startRoom,
 } from './service';
 import type { RoomRuntime } from './runtime';
+import { createRematch, leaveFinishedRoom } from './postmatch';
 
 export interface RoomsRouterDeps {
   prisma: PrismaClient;
@@ -89,6 +90,22 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
   );
 
   router.post(
+    '/:id/rematch',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        const state = await createRematch(prisma, id, tokenHashOf(res), Date.now(), env.gameTokenTtlDays);
+        roomRuntime?.handleRematch(id, state);
+        res.json(state);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
     '/:id/start',
     requireGameToken,
     actorRateLimit(env),
@@ -124,8 +141,14 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
     async (req, res, next) => {
       try {
         const { id } = roomIdParamSchema.parse(req.params);
-        const result = await leaveRoom(prisma, id, tokenHashOf(res));
-        if (result.isHost) {
+        const tokenHash = tokenHashOf(res);
+        const current = await getRoomState(prisma, id, tokenHash);
+        const result = current.status === 'FINISHED'
+          ? await leaveFinishedRoom(prisma, id, tokenHash)
+          : await leaveRoom(prisma, id, tokenHash);
+        if (result.roomStatus === 'FINISHED') {
+          roomRuntime?.leavePostmatchActor(id, result.actorId);
+        } else if (result.isHost) {
           // Host leave cancels the room and revokes the departing host, while
           // retaining the room/receipts for the remaining authorized players.
           roomRuntime?.closeRoom(id, 'CANCELLED');

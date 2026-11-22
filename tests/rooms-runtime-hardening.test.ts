@@ -381,7 +381,9 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
     clock.value += 101;
     await runtime.sweepOnce();
     expect(runtime.hasRoom(room.sessionId)).toBe(false);
-    expect((opened.socket as unknown as { disconnected: boolean }).disconnected).toBe(true);
+    // Receipt/engine retention ends, but the post-match socket remains available.
+    expect((opened.socket as unknown as { disconnected: boolean }).disconnected).toBe(false);
+    expect(runtime.isPostmatchSocket(room.sessionId, room.actorId, opened.socket)).toBe(true);
     await expect(
       runtime.answer(
         room.sessionId,
@@ -390,6 +392,9 @@ describe.skipIf(!hasDb)('room runtime queue-time authority', () => {
         opened.socket,
       ),
     ).rejects.toMatchObject({ message: expect.stringMatching(/not running/i) });
+    clock.value += 30 * 60_000;
+    await runtime.sweepOnce();
+    expect((opened.socket as unknown as { disconnected: boolean }).disconnected).toBe(true);
     runtime.stop();
   });
 

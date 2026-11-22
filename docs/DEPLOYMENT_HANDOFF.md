@@ -165,7 +165,8 @@ disposable/staging database first to confirm counts.
 | Socket connections / events | 40 per IP / 20 per socket per second (configurable) |
 | Socket message | 16 KiB |
 | Guest token TTL | 7 days (configurable) |
-| Terminal receipt retry window | 30 seconds, in-memory (terminal sockets retained) |
+| Terminal receipt retry window | 30 seconds, in-memory |
+| Finished postmatch room | 30 minutes; absent host grace 30 seconds |
 | Creator playable content | 5–200 items, ≥2 distinct values |
 | Room code | 6 chars from an unambiguous alphabet; unique |
 
@@ -180,12 +181,23 @@ Capacity, expiry, concurrency and kick/leave rules are enforced by the room
 service and row locks; see the room tests. Room start revalidates published
 PUBLIC/UNLISTED content and freezes the current revision with the RUNNING
 transition; a `409 ROOM_CONTENT_UNAVAILABLE` leaves the room in LOBBY. Accepted
-answer receipts are retained in process memory for 30 seconds after terminal;
-terminal sockets remain available for that window, then receive `room:closed`
-and disconnect. A restart loses these receipts. Host leave revokes the departing
-host immediately; host end retains the host under the same window. Cancelled
-rooms expose a safe `CANCELLED`/`CANCELLED` projection with no live question or
-unresolved answer values; host leave and end are intentionally different.
+answer receipts are retained in process memory for 30 seconds after terminal; a
+restart loses these receipts. Finished postmatch presence persists in the runtime
+for 30 minutes independently of receipts. A sole lobby participant disconnecting
+closes the lobby. During active matches the host retains ownership and timers and
+penalties continue. In finished rooms, an absent host has 30 seconds to return;
+then the earliest joined connected finalized participant becomes host (actor ID
+breaks ties), or the room waits if nobody is connected. A former host who returns
+is a normal participant. Leaving a finished room revokes that participant's
+credential without changing saved scores and excludes them from a later rematch.
+The host can create a new lobby via `POST /rooms/{id}/rematch`: it has a new
+session ID, the same room code, and eligible participants' existing tokens; old
+results remain unchanged. A client should keep session ID and token in sensitive
+local storage, never log tokens, offer rejoin, and reconnect using server state.
+Use `settings.nextSessionId` and `settings.previousSessionId` from authenticated
+room GETs to recover a missed rematch event. A closed single-player lobby cannot
+be restored. Cancelled rooms expose a safe `CANCELLED` projection without live
+questions or unresolved values.
 
 ## 9. Diagnostics
 

@@ -283,14 +283,16 @@ paths:
       summary: Leave the room.
       description: >-
         Leaving revokes this participant's credential. A host leaving cancels the
-        room; remaining participants keep valid read credentials.
+        room during lobby or active play; remaining participants keep valid read credentials.
+        In a finished room, leaving revokes only this session credential, preserves
+        the saved result, and excludes that participant from a later rematch.
       security:
         - gameToken: []
       parameters:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '200':
-          description: Left; host leave also cancels the room.
+          description: Left; host leave cancels a lobby or active room, not a finished room.
           content:
             application/json:
               schema:
@@ -301,6 +303,43 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}/rematch:
+    post:
+      tags: [Rooms]
+      summary: Create or recover a finished room's successor lobby.
+      description: >-
+        The current host creates a rematch within 30 minutes of finish. It has a
+        new session ID and the same room code, mode and eligible participants'
+        existing credentials. Saved results in the old session are unchanged.
+        Once created, an eligible participant may recover the same successor.
+        No new gameToken is returned. Authenticated GET room state includes
+        settings.nextSessionId on the old room and previousSessionId on the new.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Successor room state; reuse the existing game token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomState'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: Room is not finished, rematch window expired, or no longer joinable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -1026,6 +1065,12 @@ components:
         [mode, rulesVersion, minPlayers, maxPlayers, lobbyTtlMs, hostGraceMs,
          countdownMs, roundCount, roundDurationMs, revealDurationMs]
       properties:
+        nextSessionId:
+          type: string
+          description: Successor session ID, when a rematch exists.
+        previousSessionId:
+          type: string
+          description: Finished predecessor session ID, on a rematch lobby.
         scoringMode:
           type: string
           enum: [speed, streak, hp]
@@ -1103,7 +1148,8 @@ components:
           type: string
         roomCode:
           type: string
-          pattern: '^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}$'
+          pattern: '^([ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6})?$'
+          description: Empty on a finished predecessor after its code moves to a rematch.
         status:
           $ref: '#/components/schemas/RoomStatus'
         phase:

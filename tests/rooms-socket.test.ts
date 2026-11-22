@@ -914,4 +914,59 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
       await post(`/api/v1/rooms/${host.sessionId}/end`, {}, host.gameToken);
     }
   }, 20_000);
+  it('recovers a persisted finished room and resyncs after the receipt window', async () => {
+    const { host, guest } = await createAndJoin();
+    await prisma.gameSession.update({ where: { id: host.sessionId }, data: {
+      status: 'FINISHED', finishedAt: new Date(Date.now() - 31_000),
+    } });
+    await prisma.gameResult.updateMany({ where: { sessionId: host.sessionId }, data: { status: 'FINALIZED', score: 42 } });
+    const socket = connect(baseUrl, host.sessionId, host.gameToken);
+    try {
+      await once(socket, 'room:attached');
+      const reply = await emitAck<{ ok: boolean; state: { status: string; you: { isHost: boolean } } }>(socket, 'room:resync', {});
+      expect(reply.ok).toBe(true);
+      expect(reply.state.status).toBe('FINISHED');
+      expect(reply.state.you.isHost).toBe(true);
+      expect(socket.connected).toBe(true);
+      const rematch = await post(`/api/v1/rooms/${host.sessionId}/rematch`, {}, host.gameToken);
+      expect(rematch.status).toBe(200);
+      const next = await rematch.json() as { sessionId: string };
+      const restored = await fetch(`${baseUrl}/api/v1/rooms/${next.sessionId}`, { headers: bearer(guest.gameToken) });
+      expect(restored.status).toBe(200);
+    } finally { socket.disconnect(); }
+  });
+
+  it('hands off an absent finished host over sockets after grace and keeps the returning host a guest', async () => {
+    const { host, guest } = await createAndJoin();
+    const clock = { value: Date.now() };
+    const internals = roomRuntime as unknown as { now: () => number };
+    const realNow = internals.now;
+    internals.now = () => clock.value;
+    let guestSocket: ClientSocket | undefined;
+    let hostSocket: ClientSocket | undefined;
+    try {
+      await prisma.gameSession.update({ where: { id: host.sessionId }, data: {
+        status: 'FINISHED', finishedAt: new Date(clock.value),
+      } });
+      await prisma.gameResult.updateMany({ where: { sessionId: host.sessionId }, data: { status: 'FINALIZED', score: 7 } });
+      guestSocket = connect(baseUrl, guest.sessionId, guest.gameToken);
+      await once(guestSocket, 'room:attached');
+      await once(guestSocket, 'room:postmatch');
+      expect((await prisma.gameSession.findUniqueOrThrow({ where: { id: host.sessionId } })).hostActorId).toBe(host.state.you.actorId);
+      const promoted = once<{ hostActorId: string }>(guestSocket, 'room:postmatch');
+      clock.value += 30_000;
+      await roomRuntime.sweepOnce();
+      expect((await promoted).hostActorId).toBe(guest.state.you.actorId);
+      hostSocket = connect(baseUrl, host.sessionId, host.gameToken);
+      await once(hostSocket, 'room:attached');
+      const oldHost = await fetch(`${baseUrl}/api/v1/rooms/${host.sessionId}`, { headers: bearer(host.gameToken) });
+      expect((await oldHost.json() as { you: { isHost: boolean } }).you.isHost).toBe(false);
+      expect((await post(`/api/v1/rooms/${host.sessionId}/rematch`, {}, host.gameToken)).status).toBe(403);
+      expect((await post(`/api/v1/rooms/${host.sessionId}/rematch`, {}, guest.gameToken)).status).toBe(200);
+    } finally {
+      internals.now = realNow;
+      guestSocket?.disconnect(); hostSocket?.disconnect();
+    }
+  });
+
 });

@@ -401,4 +401,29 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
     const swept = await prisma.gameSession.findUniqueOrThrow({ where: { id: stale.sessionId } });
     expect(swept.status).toBe('CANCELLED');
   });
+  it('creates an idempotent rematch over HTTP and restores both original tokens', async () => {
+    const host = await createRoom();
+    const guest = await joinRoom(host.roomCode);
+    expect((await post(`/api/v1/rooms/${host.sessionId}/rematch`, {}, host.gameToken)).status).toBe(409);
+    const finishedAt = new Date();
+    await prisma.gameSession.update({ where: { id: host.sessionId }, data: { status: 'FINISHED', finishedAt } });
+    await prisma.gameResult.updateMany({ where: { sessionId: host.sessionId }, data: { status: 'FINALIZED', score: 123, finishedAt } });
+    expect((await post(`/api/v1/rooms/${host.sessionId}/rematch`, {}, guest.gameToken)).status).toBe(403);
+    const response = await post(`/api/v1/rooms/${host.sessionId}/rematch`, {}, host.gameToken);
+    expect(response.status).toBe(200);
+    const next = await response.json() as RoomState & { sessionId: string; roomCode: string };
+    expect(next.sessionId).not.toBe(host.sessionId);
+    expect(next.roomCode).toBe(host.roomCode);
+    expect(next.status).toBe('LOBBY');
+    expect(JSON.stringify(next)).not.toMatch(/tokenHash|gameToken|snapshot/);
+    const restored = await get(`/api/v1/rooms/${next.sessionId}`, guest.gameToken);
+    expect(restored.status).toBe(200);
+    expect((await restored.json() as RoomState).you.isHost).toBe(false);
+    const repeated = await post(`/api/v1/rooms/${host.sessionId}/rematch`, {}, guest.gameToken);
+    expect(repeated.status).toBe(200);
+    expect((await repeated.json() as { sessionId: string }).sessionId).toBe(next.sessionId);
+    const previous = await prisma.gameSession.findUniqueOrThrow({ where: { id: host.sessionId }, include: { results: true } });
+    expect(previous.results.every(result => result.score === 123 && result.status === 'FINALIZED')).toBe(true);
+  });
+
 });

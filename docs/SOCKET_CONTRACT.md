@@ -63,9 +63,10 @@ HP elimination does not remove it). This mirrors the solo terminal grace policy.
   socket, so the displaced socket cannot replay a receipt.
 - Within the window, a terminal socket remains attached; reconnecting with the
   same valid token reattaches and emits `room:attached` + `room:ended`.
-- After the window, the room is removed, sockets receive `room:closed` and are
-  disconnected, and retries return `ROOM_NOT_RUNNING`.
-- **Host leave vs host end:** host leave cancels the room, revokes the departing
+- After 30 seconds, receipt retries expire. A finished postmatch room remains
+  available for up to 30 minutes independently of the receipt window; a cancelled
+  room is closed after its terminal retention period.
+- **Host leave vs host end:** during lobby or active play, host leave cancels the room, revokes the departing
   host credential and removes that host's runtime/socket/receipt authority
   immediately while other valid participants keep the terminal receipt window.
   Host end (`POST /rooms/:id/end`) cancels without revoking the host; retained
@@ -146,7 +147,8 @@ Per-actor `EnginePublicState` with:
   "serverNow": 1760000000000 }
 ```
 
-Only sent after a reveal.
+Shared-round modes send this after a reveal. Score Race sends coalesced updates
+after answers (up to a 100 ms batching window).
 
 ### `room:ended`
 
@@ -162,15 +164,50 @@ saved result. Cancellation/end via HTTP emits `CANCELLED`. The socket remains
 available for the receipt retry window described above; it is not disconnected
 immediately.
 
+### `room:postmatch`
+
+```json
+{ "sessionId": "...", "status": "FINISHED", "hostActorId": "...",
+  "connectedActorIds": ["..."], "players": [{ "actorId": "...",
+  "nickname": "Host", "isHost": true, "connected": true, "status": "FINALIZED" }],
+  "serverNow": 1760000000000 }
+```
+
+A finished-room presence and host snapshot. If the host is absent for 30 seconds
+in the finished room, the earliest joined connected `FINALIZED` participant is
+chosen, with actor ID breaking ties. If nobody is connected the room waits; a
+returning former host is an ordinary participant after transfer. During an active
+match the host keeps ownership and game timers and timeout penalties continue.
+A sole participant disconnecting from a lobby closes that lobby; it cannot be
+restored by reconnecting.
+
+### `room:rematch`
+
+```json
+{ "sessionId": "old-session", "nextSessionId": "new-session", "roomCode": "ABC234" }
+```
+
+The host creates a rematch through `POST /api/v1/rooms/{id}/rematch`. The new
+lobby has a new session ID, the same room code and eligible participant
+credentials; finished scores remain in the old session. The response is a room
+state, not a new token. A missed event can be recovered through authenticated
+`GET /rooms/{id}` and `settings.nextSessionId` (the new room exposes
+`settings.previousSessionId`). Persist the current session ID and token locally
+as sensitive data, never log the token, offer a rejoin option, and reconnect
+using the server's latest state. Leaving a finished room revokes only that
+session's credential, preserves its saved score, and excludes that participant
+from a subsequently created rematch. Finished-room rematches are available for
+30 minutes; accepted-answer receipts expire independently after 30 seconds.
+
 ### `room:closed`
 
 ```json
 { "sessionId": "...", "status": "FINISHED" }
 ```
 
-Sent at the end of the terminal receipt-retry window, immediately before the
-socket is disconnected. After this event a terminal receipt is no longer
-available; retries return `ROOM_NOT_RUNNING`.
+Sent when the terminal room is removed, immediately before the socket is
+disconnected. Finished postmatch retention is separate from the 30-second
+answer receipt retry window.
 
 ### `room:error`
 

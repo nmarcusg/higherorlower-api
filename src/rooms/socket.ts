@@ -5,6 +5,7 @@ import { hashToken } from '../middleware/game-auth';
 import { EngineError } from './engine';
 import type { RoomRuntime } from './runtime';
 import { socketAnswerSchema } from './schemas';
+import { getRoomState } from './service';
 
 export interface RoomSocketLimits {
   maxConnectionsPerIp: number;
@@ -132,7 +133,7 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustPr
       }
     });
 
-    socket.on('room:resync', (payload?: unknown, ack?: unknown) => {
+    socket.on('room:resync', async (payload?: unknown, ack?: unknown) => {
       const respond =
         typeof ack === 'function'
           ? ack
@@ -146,7 +147,13 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustPr
         return;
       }
       try {
-        const state = runtime.stateFor(sessionId, actorId, socket);
+        let state: unknown = runtime.stateFor(sessionId, actorId, socket);
+        if (!state && runtime.isPostmatchSocket(sessionId, actorId, socket)) {
+          state = await getRoomState(prisma, sessionId, tokenHash);
+          if (!runtime.isPostmatchSocket(sessionId, actorId, socket)) {
+            throw new EngineError(403, 'NOT_ATTACHED', 'Attach to the room before resyncing.');
+          }
+        }
         if (!state) {
           respond?.({ ok: false, error: { code: 'ROOM_NOT_RUNNING', message: 'This room is not running.' } });
           return;

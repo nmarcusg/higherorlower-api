@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { getRoomState, readRoomSettings } from './service';
+import { getRoomState, readRoomSettings, type RoomStateView } from './service';
+import { cancelSoleDisconnectedLobby, transferFinishedHost } from './postmatch';
 import {
   EngineError,
   SpeedEngine,
@@ -61,7 +62,26 @@ export interface ActiveRoom {
   finalized: boolean;
   terminalStatus: 'CANCELLED' | 'FINISHED' | null;
   terminalAt: number | null;
+  hostAbsentSince: number | null;
+  postmatchChecking: boolean;
+  postmatchDirty: boolean;
+  hostTransferAttempted: boolean;
+  postmatchRetryAt?: number;
 }
+
+interface RecoveredPostmatch {
+  sessionId: string;
+  terminalStatus: 'FINISHED';
+  terminalAt: number;
+  sockets: Map<string, RoomSocket>;
+  queue: Promise<void>;
+  hostAbsentSince: number | null;
+  postmatchChecking: boolean;
+  postmatchDirty: boolean;
+  hostTransferAttempted: boolean;
+  postmatchRetryAt?: number;
+}
+type PostmatchPresence = ActiveRoom | RecoveredPostmatch;
 
 /** Safe terminal projection for a cancelled retained room. */
 export interface CancelledRoomState {
@@ -79,6 +99,8 @@ export interface CancelledRoomState {
 }
 
 const DEFAULT_TTL_MS = 7 * 86_400_000;
+const POSTMATCH_RETENTION_MS = 30 * 60_000;
+const HOST_GRACE_MS = 30_000;
 
 function snapshotItems(snapshot: Prisma.JsonValue): EngineItem[] {
   const raw = (snapshot ?? {}) as { items?: unknown };
@@ -128,6 +150,7 @@ export class RoomRuntime {
   private readonly questionIds?: () => string;
   private readonly onFinalizeError?: (err: unknown) => void;
   private readonly rooms = new Map<string, ActiveRoom>();
+  private readonly recoveredPostmatches = new Map<string, RecoveredPostmatch>();
   /** One shared initialization per session; no duplicate engines per room. */
   private readonly initializations = new Map<string, Promise<ActiveRoom | null>>();
   /** Sessions closed while their room is still loading must not be resurrected. */
@@ -242,6 +265,10 @@ export class RoomRuntime {
       finalized: false,
       terminalStatus: null,
       terminalAt: null,
+      hostAbsentSince: null,
+      postmatchChecking: false,
+      postmatchDirty: false,
+      hostTransferAttempted: false,
     };
     this.rooms.set(sessionId, room);
 
@@ -272,6 +299,7 @@ export class RoomRuntime {
 
     if (view.status === 'CANCELLED' || view.status === 'FINISHED') {
       if (this.attachToRetainedTerminal(sessionId, actorId, socket, view)) return;
+      if (view.status === 'FINISHED' && this.attachRecoveredPostmatch(view, socket)) return;
       const state = view.status === 'CANCELLED'
         ? this.cancelledStateFromView(view, this.now())
         : view;
@@ -352,6 +380,7 @@ export class RoomRuntime {
     if (currentView.status === 'CANCELLED' || currentView.status === 'FINISHED') {
       this.lobbySockets.get(sessionId)?.delete(actorId);
       if (this.attachToRetainedTerminal(sessionId, actorId, socket, currentView)) return;
+      if (currentView.status === 'FINISHED' && this.attachRecoveredPostmatch(currentView, socket)) return;
       const state = currentView.status === 'CANCELLED'
         ? this.cancelledStateFromView(currentView, this.now())
         : currentView;
@@ -423,7 +452,7 @@ export class RoomRuntime {
     const retained = this.rooms.get(sessionId);
     const now = this.now();
     if (!retained || retained.terminalAt === null) return false;
-    if (now - retained.terminalAt >= this.retryWindowMs) {
+    if (now - retained.terminalAt >= (retained.terminalStatus === 'FINISHED' ? POSTMATCH_RETENTION_MS : this.retryWindowMs)) {
       this.cleanupRetiredRoom(sessionId, retained, now);
       return false;
     }
@@ -443,16 +472,55 @@ export class RoomRuntime {
       state,
     });
     socket.emit('room:state', state);
+    if (retained.terminalStatus === 'FINISHED') { retained.hostTransferAttempted = false; this.queuePostmatch(retained); }
+    return true;
+  }
+
+  private attachRecoveredPostmatch(view: RoomStateView, socket: RoomSocket): boolean {
+    const finishedAt = view.finishedAt ? Date.parse(view.finishedAt) : NaN;
+    const now = this.now();
+    if (!Number.isFinite(finishedAt) || now - finishedAt >= POSTMATCH_RETENTION_MS) return false;
+    let room = this.recoveredPostmatches.get(view.sessionId);
+    if (!room) {
+      room = { sessionId: view.sessionId, terminalStatus: 'FINISHED', terminalAt: finishedAt,
+        sockets: new Map(), queue: Promise.resolve(), hostAbsentSince: null,
+        postmatchChecking: false, postmatchDirty: false, hostTransferAttempted: false };
+      this.recoveredPostmatches.set(view.sessionId, room);
+    }
+    const actorId = view.you.actorId;
+    this.replaceSocket(view.sessionId, actorId, socket);
+    room.sockets.set(actorId, socket);
+    this.socketOwner.set(socket, { sessionId: view.sessionId, actorId });
+    socket.emit('room:attached', { sessionId: view.sessionId, roomCode: view.roomCode, state: view });
+    socket.emit('room:ended', { sessionId: view.sessionId, status: 'FINISHED', state: view });
+    socket.emit('room:state', view);
+    room.hostTransferAttempted = false;
+    this.queuePostmatch(room);
     return true;
   }
 
   detach(socket: RoomSocket): void {
     const owner = this.socketOwner.get(socket);
     if (!owner) return;
-    const room = this.rooms.get(owner.sessionId);
-    if (room?.sockets.get(owner.actorId) === socket) room.sockets.delete(owner.actorId);
+    const room = this.rooms.get(owner.sessionId) ?? this.recoveredPostmatches.get(owner.sessionId);
+    if (room?.sockets.get(owner.actorId) === socket) {
+      room.sockets.delete(owner.actorId);
+      if (room.terminalStatus === 'FINISHED') { room.hostTransferAttempted = false; this.queuePostmatch(room); }
+    }
     const pending = this.lobbySockets.get(owner.sessionId);
-    if (pending?.get(owner.actorId) === socket) pending.delete(owner.actorId);
+    if (pending?.get(owner.actorId) === socket) {
+      pending.delete(owner.actorId);
+      // Replacements and running-room initialization are not lobby departures.
+      if (!room && !this.initializations.has(owner.sessionId)) {
+        void Promise.resolve().then(async () => {
+          if (this.lobbySockets.get(owner.sessionId)?.has(owner.actorId)) return;
+          if (await cancelSoleDisconnectedLobby(this.prisma, owner.sessionId, owner.actorId, this.now())) {
+            this.closeRoom(owner.sessionId, 'CANCELLED');
+          }
+        }).catch((err) => this.onFinalizeError?.(err));
+      }
+    }
+    this.socketOwner.delete(socket);
   }
 
   /** Revoke runtime/socket/receipt authority immediately (leave/kick). */
@@ -462,11 +530,21 @@ export class RoomRuntime {
     if (room) {
       const socket = room.sockets.get(actorId);
       room.sockets.delete(actorId);
-      room.engine.removePlayer(actorId);
+      if (room.terminalStatus !== 'FINISHED') room.engine.removePlayer(actorId);
+      if (room.terminalStatus === 'FINISHED') { room.hostTransferAttempted = false; this.queuePostmatch(room); }
       if (socket) {
         socket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
         socket.disconnect(true);
       }
+    }
+    const recovered = this.recoveredPostmatches.get(sessionId);
+    const recoveredSocket = recovered?.sockets.get(actorId);
+    if (recovered && recoveredSocket) {
+      recovered.sockets.delete(actorId);
+      recovered.hostTransferAttempted = false;
+      this.queuePostmatch(recovered);
+      recoveredSocket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+      recoveredSocket.disconnect(true);
     }
     const pending = this.lobbySockets.get(sessionId);
     const pendingSocket = pending?.get(actorId);
@@ -475,6 +553,10 @@ export class RoomRuntime {
       pendingSocket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
       pendingSocket.disconnect(true);
     }
+  }
+
+  leavePostmatchActor(sessionId: string, actorId: string): void {
+    this.disconnectActor(sessionId, actorId);
   }
 
   /** Close a room after HTTP cancellation/end. */
@@ -502,6 +584,7 @@ export class RoomRuntime {
           // Removed actors are disconnected separately.
         }
       }
+      if (status === 'FINISHED') this.queuePostmatch(room);
     }
     const pending = this.lobbySockets.get(sessionId);
     if (pending) {
@@ -541,7 +624,6 @@ export class RoomRuntime {
       throw new EngineError(403, 'NOT_ATTACHED', 'This credential was revoked.');
     }
     if (room.terminalAt !== null && now - room.terminalAt >= this.retryWindowMs) {
-      this.cleanupRetiredRoom(sessionId, room, now);
       throw new EngineError(409, 'ROOM_NOT_RUNNING', 'This room is not running.');
     }
     if (room.sockets.get(actorId) !== socket) {
@@ -602,7 +684,7 @@ export class RoomRuntime {
     if (socket && room.sockets.get(actorId) !== socket) {
       throw new EngineError(403, 'NOT_ATTACHED', 'This socket is no longer attached.');
     }
-    if (room.terminalAt !== null && now - room.terminalAt >= this.retryWindowMs) {
+    if (room.terminalAt !== null && now - room.terminalAt >= (room.terminalStatus === 'FINISHED' ? POSTMATCH_RETENTION_MS : this.retryWindowMs)) {
       this.cleanupRetiredRoom(sessionId, room, now);
       return null;
     }
@@ -635,14 +717,88 @@ export class RoomRuntime {
 
   async sweepOnce(): Promise<void> {
     for (const room of this.rooms.values()) {
+      if (room.terminalStatus === 'FINISHED' && room.hostAbsentSince !== null && !room.hostTransferAttempted &&
+          this.now() - room.hostAbsentSince >= HOST_GRACE_MS && this.now() >= (room.postmatchRetryAt ?? 0)) this.queuePostmatch(room);
       // Read the clock inside the queued callback; a backlog must not make a
       // sweep apply an old timestamp after a deadline has passed.
       void this.enqueue(room, () => this.processRoom(room, this.now())).catch(() => undefined);
+    }
+    for (const [sessionId, room] of this.recoveredPostmatches) {
+      const now = this.now();
+      if (now - room.terminalAt >= POSTMATCH_RETENTION_MS) {
+        this.recoveredPostmatches.delete(sessionId);
+        for (const socket of room.sockets.values()) {
+          socket.emit('room:closed', { sessionId, status: 'FINISHED' });
+          socket.disconnect(true);
+        }
+      } else if (room.hostAbsentSince !== null && !room.hostTransferAttempted &&
+                 now - room.hostAbsentSince >= HOST_GRACE_MS && now >= (room.postmatchRetryAt ?? 0)) this.queuePostmatch(room);
     }
     // Receipt/terminal/revocation retention is deliberately bounded.
     const now = this.now();
     this.cleanupRetired(now);
     this.pruneRevoked(now);
+  }
+
+  isPostmatchSocket(sessionId: string, actorId: string, socket: RoomSocket): boolean {
+    const room = this.rooms.get(sessionId) ?? this.recoveredPostmatches.get(sessionId);
+    return !!room && room.terminalStatus === 'FINISHED' && room.terminalAt !== null &&
+      this.now() - room.terminalAt < POSTMATCH_RETENTION_MS && room.sockets.get(actorId) === socket &&
+      !this.isRevoked(sessionId, actorId);
+  }
+
+  /** Announce a successor without exposing credentials. */
+  handleRematch(sessionId: string, next: RoomStateView): void {
+    const room = this.rooms.get(sessionId) ?? this.recoveredPostmatches.get(sessionId);
+    if (!room || room.terminalStatus !== 'FINISHED') return;
+    for (const socket of room.sockets.values()) {
+      socket.emit('room:rematch', { sessionId, nextSessionId: next.sessionId, roomCode: next.roomCode });
+    }
+  }
+
+  private queuePostmatch(room: PostmatchPresence): void {
+    if (room.postmatchChecking) { room.postmatchDirty = true; return; }
+    room.postmatchChecking = true;
+    void this.enqueue(room, async () => {
+      try {
+        if (this.rooms.get(room.sessionId) !== room && this.recoveredPostmatches.get(room.sessionId) !== room) return;
+        if (room.terminalStatus !== 'FINISHED') return;
+        const session = await this.prisma.gameSession.findUnique({
+          where: { id: room.sessionId },
+          include: { results: true },
+        });
+        if (!session || session.status !== 'FINISHED') return;
+        let hostActorId = session.hostActorId;
+        const now = this.now();
+        if (room.sockets.has(hostActorId)) room.hostAbsentSince = null;
+        else if (room.hostAbsentSince === null) room.hostAbsentSince = now;
+        if (room.hostAbsentSince !== null && now - room.hostAbsentSince >= HOST_GRACE_MS) {
+          room.hostTransferAttempted = true;
+          const elected = room.sockets.size ? await transferFinishedHost(this.prisma, room.sessionId, new Set(room.sockets.keys()), now) : null;
+          if (elected) {
+            hostActorId = elected;
+            room.hostAbsentSince = room.sockets.has(elected) ? null : now;
+          }
+        }
+        const connectedActorIds = [...room.sockets.keys()];
+        const settings = session.settings && typeof session.settings === 'object' && !Array.isArray(session.settings) ? session.settings as Record<string, unknown> : {};
+        const payload = { sessionId: room.sessionId, status: 'FINISHED', hostActorId, connectedActorIds,
+          hostGraceEndsAt: room.hostAbsentSince === null ? null : new Date(room.hostAbsentSince + HOST_GRACE_MS).toISOString(),
+          expiresAt: new Date(room.terminalAt! + POSTMATCH_RETENTION_MS).toISOString(),
+          nextSessionId: typeof settings.nextSessionId === 'string' ? settings.nextSessionId : null,
+          players: session.results.map((p) => ({ actorId: p.actorId, nickname: p.nickname,
+            isHost: p.actorId === hostActorId, connected: room.sockets.has(p.actorId), status: p.status })), serverNow: now };
+        for (const socket of room.sockets.values()) socket.emit('room:postmatch', payload);
+      } catch (err) {
+        room.hostTransferAttempted = false;
+        room.postmatchRetryAt = this.now() + 1_000;
+        this.onFinalizeError?.(err);
+      }
+      finally {
+        room.postmatchChecking = false;
+        if (room.postmatchDirty) { room.postmatchDirty = false; room.hostTransferAttempted = false; this.queuePostmatch(room); }
+      }
+    });
   }
 
   private actorKey(sessionId: string, actorId: string): string {
@@ -668,6 +824,19 @@ export class RoomRuntime {
   private cleanupRetiredRoom(sessionId: string, room: ActiveRoom, now: number): void {
     if (room.terminalAt === null || now - room.terminalAt < this.retryWindowMs) return;
     if (this.rooms.get(sessionId) !== room) return;
+    if (room.terminalStatus === 'FINISHED' && now - room.terminalAt < POSTMATCH_RETENTION_MS) {
+      this.cancelStandings(room);
+      const recovered: RecoveredPostmatch = {
+        sessionId, terminalStatus: 'FINISHED', terminalAt: room.terminalAt,
+        sockets: room.sockets, queue: Promise.resolve(), hostAbsentSince: room.hostAbsentSince,
+        postmatchChecking: false, postmatchDirty: false,
+        hostTransferAttempted: room.hostTransferAttempted, postmatchRetryAt: room.postmatchRetryAt,
+      };
+      this.recoveredPostmatches.set(sessionId, recovered);
+      this.rooms.delete(sessionId);
+      this.queuePostmatch(recovered);
+      return;
+    }
     this.cancelStandings(room);
     const status = room.terminalStatus ?? 'CANCELLED';
     for (const socket of room.sockets.values()) {
@@ -768,7 +937,8 @@ export class RoomRuntime {
           }
         }
       }
-      // Retain the terminal room/engine/receipts until the retry window expires.
+      if (status === 'FINISHED') this.queuePostmatch(room);
+      // Retain terminal state for post-match presence; receipts expire independently.
     } catch (err) {
       room.finalizing = false;
       this.onFinalizeError?.(err);
@@ -835,8 +1005,11 @@ export class RoomRuntime {
 
   private replaceSocket(sessionId: string, actorId: string, socket: RoomSocket): void {
     const room = this.rooms.get(sessionId);
-    const existing = room?.sockets.get(actorId) ?? this.lobbySockets.get(sessionId)?.get(actorId);
-    if (existing && existing !== socket) existing.disconnect(true);
+    const existing = room?.sockets.get(actorId) ?? this.recoveredPostmatches.get(sessionId)?.sockets.get(actorId) ?? this.lobbySockets.get(sessionId)?.get(actorId);
+    if (existing && existing !== socket) {
+      this.socketOwner.delete(existing);
+      existing.disconnect(true);
+    }
   }
 
   private failSocket(socket: RoomSocket, err: unknown): void {
@@ -851,7 +1024,7 @@ export class RoomRuntime {
     timer.unref();
   }
 
-  private enqueue<T>(room: ActiveRoom, task: () => Promise<T> | T): Promise<T> {
+  private enqueue<T>(room: { queue: Promise<void> }, task: () => Promise<T> | T): Promise<T> {
     const next = room.queue.then(task, task);
     room.queue = next.then(
       () => undefined,
