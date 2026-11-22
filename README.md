@@ -235,12 +235,14 @@ in the `categories` table. All 11 IDs have an adapter wired in source; this does
 not establish that all 11 have playable real data in a particular environment.
 They use TMDB, SteamSpy, IGDB, YouTube, local MusicBrainz snapshots, and Metrika.
 
-Local refresh defaults to up to 100 items per non-Metrika category and 20 per
+Refresh defaults to up to 100 items per non-Metrika category and 20 per
 Metrika category (actual counts depend on eligible provider results). TMDB
 popular-movie pagination is bounded and backfills invalid or duplicate results.
 SteamSpy game ratings use eligible titles with at least 50 reviews from its
-activity pool, rather than selecting only the highest ratings. Refresh is needed
-to populate an existing deployment with the larger pools.
+activity pool, rather than selecting only the highest ratings. The hosted catalog currently has seven real 100-item categories, two degraded
+SteamSpy categories with synthetic content, and two unavailable Metrika
+categories. All 11 real-data categories remain a release gate; see the
+[frontend handoff](docs/FRONTEND_HANDOFF.md).
 
 - `SUPPORTED` — playable real content, adapter and provider credentials present,
   and the last refresh did not fail.

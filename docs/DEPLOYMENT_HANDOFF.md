@@ -174,7 +174,7 @@ Rules-version corrections: `PVP_SPEED_STREAK` is `pvp-speed-streak-1.1.0`
 `PVP_SPEED_HP` is `pvp-speed-hp-1.1.0`: starting/max HP 100, 25 damage
 on wrong/timeout, and 10 HP healed per correct answer, capped at 100. All 11
 catalog IDs have adapters wired in source; availability still depends on usable
-published content, configuration and freshness. This work is not yet deployed.
+published content, configuration and freshness. Runtime `c59aa55` was deployed and verified; see [deployed verification](DEPLOYED_VERIFICATION.md).
 
 Capacity, expiry, concurrency and kick/leave rules are enforced by the room
 service and row locks; see the room tests. Room start revalidates published
@@ -234,10 +234,8 @@ prints tokens and never calls a provider.
 
 ## 12. Known limitations
 
-- The last observed hosted baseline was `05a9390`; the newer local changes are
-  not established as deployed. Migration history, current configuration and
-  verification results must be checked on the target. Run the HTTP and creator verifiers and
-  multi-client runner against the designated target and record their results.
+- Runtime `c59aa55` passed hosted HTTP, creator, all four multiplayer modes, HP and browser transport checks. Query `/api/v1/version` for the latest deployed revision. The all-11-real-content gate remains incomplete: seven categories are supported with 100 real items each; SteamSpy's two categories are degraded with 16 synthetic items each after invalid `tooManyConnections` responses, and both Metrika categories are unavailable.
+- The production and two localhost origins are configured. `TRUST_PROXY` remains 0; verify actual proxy topology and client IP behavior before changing it.
 - Single process only; no Redis adapter / multi-instance support.
 - Live match restart recovery is not implemented (cancelled on boot).
 - Metrika refreshes observed HTTP 403 because the account quota was exhausted;
@@ -245,7 +243,7 @@ prints tokens and never calls a provider.
   Metrika currently documents 100 free requests per month; the default 20-item
   refresh uses two requests per category without automatic retries. Dry runs
   consume requests too, and no local monthly quota ledger or automatic upgrade
-  exists. Remaining quota is unknown; recheck access and terms before refresh.
+  exists. The latest check reported exhausted quota; recheck access and terms before refresh.
 - Twitch follower totals could use the [official Twitch API](https://dev.twitch.tv/docs/api/reference/#get-channel-followers) without Metrika’s monthly quota, but it requires user OAuth authorization, a user access token and renewal, and is subject to Twitch rate limits. The available client ID and secret alone are insufficient; this alternative is not implemented. Spotify’s official artist endpoint does not expose monthly listeners, so that category remains unresolved without a suitable provider.
 - Metrika data has a 14-day hard freshness limit based on the oldest source
   collection time. Stale or missing data blocks new solo sessions, room
@@ -266,4 +264,6 @@ prints tokens and never calls a provider.
 - [x] Diagnostics and safe logs documented.
 - [x] HTTP and Socket.IO contracts.
 - [x] Node multi-client runner implemented and smoke-tested locally.
-- [ ] Render deploy + runner verified from a network-enabled machine.
+- [x] Render runtime `c59aa55` and all four runners verified; see deployed verification.
+- [ ] All 11 categories populated with real, fresh content and verified.
+- [ ] Proxy topology and client IP behavior verified.

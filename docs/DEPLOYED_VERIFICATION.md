@@ -144,28 +144,13 @@ Import `docs/openapi.yaml` (Postman → Import → File). Set a collection varia
   rows are marked `CANCELLED` on boot and a client would see that rather than a
   resumed game. Finalized results remain in PostgreSQL.
 
-## Release evidence still needed
+## Verified runtime and remaining acceptance
 
-Local or historical passes do not establish the current hosted state. Record the
-target, tested SHA, migration status, commands, results, skips and cleanup outcome
-for this release. After the intended commit is deployed, run the deployed verifier,
-creator verifier and multi-client runner against the designated staging target;
-confirm the exact SHA with `--expect-commit`. Verify production configuration and
-content separately before release. A health response alone does not prove the
-expected revision is serving traffic.
+Runtime `c59aa55` was verified on 22 November 2026. Query `/api/v1/version` for the latest deployed revision, including documentation-only updates. The deployed HTTP verifier passed 30 checks and creator verifier passed 8. All four multiplayer runners completed normal-duration matches with saved `FINISHED`/`FINALIZED` results and test cleanup. A hosted HP regression observed 75, 85, 95, 100, 100 HP and 10 unique items; seven wire checks passed. Browser HTTP room creation/join and Socket.IO polling and WebSocket checks passed with cleanup. The three configured origins were accepted and a disallowed origin rejected.
 
+The real-content gate remains **incomplete**: seven categories have 100 real items each and are `SUPPORTED`; the two SteamSpy categories are `DEGRADED` with 16 synthetic items each after a final invalid non-JSON `tooManyConnections` response; both Metrika categories are `UNAVAILABLE` after quota-exhausted 403 responses. Refresh those four categories with real, fresh data and verify all 11 categories before final handoff. `TRUST_PROXY` remains 0 pending actual proxy topology and client-IP verification. See [frontend handoff](FRONTEND_HANDOFF.md) for the category breakdown.
 
-## Acceptance for the current local release
-
-The last observed hosted baseline was `05a9390`; the local catalog, HP and
-deck changes require a new deployment and are not covered by earlier results.
-Use a designated staging target and database, and record the target, commit,
-commands, results, skips and cleanup. The following commands create persistent
-test records; inspect cleanup output as described above.
-
-1. Apply the controlled release process in [deployment operations](DEPLOYMENT_HANDOFF.md), then run `verify:deployed` with `--expect-commit <release-sha>` and `verify:creator` with a designated test account. Check cleanup output separately.
-2. Refresh the intended catalog with real provider data, including both Metrika categories once access and quota are confirmed. Check `GET /api/v1/categories` for all 11 playable categories and their freshness; the earlier nine-category local ingestion is not hosted proof.
-3. Run the multi-client runner for each mode against staging:
+For future releases, run the verifiers above against a designated target with `--expect-commit <release-sha>`, check cleanup output, and run all four multiplayer modes. The score-race runner needs a timeout longer than its five-minute match:
 
 ```bash
 npm run multiplayer:run -- --base <staging-url> --players 2 --mode PVP_SPEED
@@ -174,8 +159,4 @@ npm run multiplayer:run -- --base <staging-url> --players 2 --mode PVP_SPEED_HP
 npm run multiplayer:run -- --base <staging-url> --players 2 --mode PVP_SCORE_RACE --timeout-ms 420000
 ```
 
-4. Separately exercise HP damage, correct-answer healing and the 100 HP cap, and verify rules versions and deck behavior. A successful general runner alone does not prove those cases.
-5. Set and verify the exact intended frontend origins (`https://higher-lower-deluxe.vercel.app`, `http://localhost:3000`, `http://localhost:3001`) and proxy topology. From the actual browser, check allowed and rejected HTTP origins and Socket.IO polling and WebSocket connections, including reconnect. Confirm client IP and rate-limit behavior through the deployed proxy.
-
-Do not treat staging success as proof of production configuration or content;
-repeat the relevant checks on the intended deployment with suitable test data.
+Record target, tested SHA, results, skips and cleanup. Separately test HP healing and cap, deck behavior, browser origins and transports, and proxy/IP behavior; a general runner alone does not prove them.
