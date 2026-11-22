@@ -54,10 +54,10 @@ function correctChoiceFor(state: EnginePublicState): 'HIGHER' | 'LOWER' {
 
 describe('multiplayer presets', () => {
   it('uses separate mode IDs and rules versions', () => {
-    expect(presetForMode('PVP_SPEED').rulesVersion).toBe('pvp-speed-1.0.0');
-    expect(presetForMode('PVP_SCORE_RACE').rulesVersion).toBe('pvp-score-race-1.0.0');
-    expect(presetForMode('PVP_SPEED_STREAK').rulesVersion).toBe('pvp-speed-streak-1.0.1');
-    expect(presetForMode('PVP_SPEED_HP').rulesVersion).toBe('pvp-speed-hp-1.0.1');
+    expect(presetForMode('PVP_SPEED').rulesVersion).toBe('pvp-speed-1.1.0');
+    expect(presetForMode('PVP_SCORE_RACE').rulesVersion).toBe('pvp-score-race-1.1.0');
+    expect(presetForMode('PVP_SPEED_STREAK').rulesVersion).toBe('pvp-speed-streak-1.1.0');
+    expect(presetForMode('PVP_SPEED_HP').rulesVersion).toBe('pvp-speed-hp-1.1.0');
     expect(new Set([
       presetForMode('PVP_SPEED').rulesVersion,
       presetForMode('PVP_SCORE_RACE').rulesVersion,

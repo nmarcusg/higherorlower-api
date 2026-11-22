@@ -190,10 +190,10 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
         state: RoomState & { settings: { rulesVersion: string; mode: string } };
       };
       const expectedRules: Record<string, string> = {
-        PVP_SPEED: 'pvp-speed-1.0.0',
-        PVP_SCORE_RACE: 'pvp-score-race-1.0.0',
-        PVP_SPEED_STREAK: 'pvp-speed-streak-1.0.1',
-        PVP_SPEED_HP: 'pvp-speed-hp-1.0.1',
+        PVP_SPEED: 'pvp-speed-1.1.0',
+        PVP_SCORE_RACE: 'pvp-score-race-1.1.0',
+        PVP_SPEED_STREAK: 'pvp-speed-streak-1.1.0',
+        PVP_SPEED_HP: 'pvp-speed-hp-1.1.0',
       };
       expect(body.state.mode).toBe(mode);
       expect(body.state.settings.mode).toBe(mode);

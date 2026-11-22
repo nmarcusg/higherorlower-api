@@ -1,3 +1,4 @@
+import { ItemDeck } from './item-deck.js';
 import { randomUUID } from 'node:crypto';
 import {
   EngineError,
@@ -78,6 +79,7 @@ interface RacePlayer {
   feedbackUntil: number | null;
   lastAnswer: { choice: EngineChoice; correct: boolean; points: number } | null;
   receipts: Map<string, ScoreRaceAck>;
+  deck: ItemDeck;
 }
 
 /**
@@ -93,11 +95,9 @@ export class ScoreRaceEngine {
   readonly rulesVersion: string;
   readonly mode = 'PVP_SCORE_RACE' as const;
 
-  private readonly items: EngineItem[];
   private readonly countdownMs: number;
   private readonly matchDurationMs: number;
   private readonly feedbackDelayMs: number;
-  private readonly random: () => number;
   private readonly questionIds: () => string;
   private readonly players = new Map<string, RacePlayer>();
   private phaseValue: 'COUNTDOWN' | 'QUESTION' | 'FINISHED' = 'COUNTDOWN';
@@ -116,7 +116,7 @@ export class ScoreRaceEngine {
     random?: () => number;
     questionIds?: () => string;
   }) {
-    if (input.items.length < 2 || new Set(input.items.map((item) => item.value)).size < 2) {
+    if (input.items.length < 2 || !input.items.some((a) => input.items.some((b) => a.id !== b.id && a.value !== b.value))) {
       throw new EngineError(400, 'NOT_ENOUGH_DISTINCT_VALUES', 'The room needs two distinct values.');
     }
     if (input.players.length < 2) {
@@ -124,8 +124,6 @@ export class ScoreRaceEngine {
     }
     this.sessionId = input.sessionId;
     this.rulesVersion = input.rulesVersion;
-    this.items = input.items;
-    this.random = input.random ?? Math.random;
     this.questionIds = input.questionIds ?? randomUUID;
     this.countdownMs = Math.max(0, Math.trunc(input.settings.countdownMs));
     this.matchDurationMs = Math.max(1_000, Math.trunc(input.settings.matchDurationMs ?? 300_000));
@@ -142,6 +140,7 @@ export class ScoreRaceEngine {
         feedbackUntil: null,
         lastAnswer: null,
         receipts: new Map(),
+        deck: new ItemDeck(input.items, input.random ?? Math.random),
       });
     }
   }
@@ -203,7 +202,7 @@ export class ScoreRaceEngine {
   }
 
   private openQuestion(player: RacePlayer, opensAt: number): void {
-    const pair = this.pickPair();
+    const pair = player.deck.pair();
     player.question = {
       id: this.questionIds(),
       left: pair.left,
@@ -214,27 +213,6 @@ export class ScoreRaceEngine {
     player.feedbackUntil = null;
     player.lastAnswer = null;
     this.stateVersionValue += 1;
-  }
-
-  private pickPair(): { left: EngineItem; right: EngineItem } {
-    const pick = (): EngineItem => {
-      const index = Math.min(
-        this.items.length - 1,
-        Math.max(0, Math.floor(this.random() * this.items.length)),
-      );
-      return this.items[index];
-    };
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const left = pick();
-      const right = pick();
-      if (left.id !== right.id && left.value !== right.value) return { left, right };
-    }
-    for (const left of this.items) {
-      for (const right of this.items) {
-        if (left.id !== right.id && left.value !== right.value) return { left, right };
-      }
-    }
-    throw new EngineError(400, 'NOT_ENOUGH_DISTINCT_VALUES', 'No comparable pair exists.');
   }
 
   answer(input: {

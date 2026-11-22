@@ -184,9 +184,41 @@ describe('provider adapters', () => {
     expect(revenue.items[0]?.displayValue).toContain('billion');
   });
 
+  it('pages through TMDB and backfills invalid and duplicate movies within a bounded budget', async () => {
+    const pages: number[] = [];
+    const fetch: FetchLike = async (url) => {
+      const page = Number(new URL(url).searchParams.get('page'));
+      pages.push(page);
+      const results = Array.from({ length: 20 }, (_, index) => {
+        const id = (page - 1) * 20 + index + 1;
+        return { id, title: id === 21 ? 'Movie 1' : `Movie ${id}`, vote_average: id === 22 ? 0 : 7, release_date: '2020-01-01' };
+      });
+      return { ok: true, status: 200, json: async () => ({ results, total_pages: 20 }) };
+    };
+    const dataset = await buildProviderDataset('movie-rating', context(fetch, 100));
+    expect(dataset.items).toHaveLength(100);
+    expect(new Set(dataset.items.map(item => item.name)).size).toBe(100);
+    expect(pages).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('keeps remakes from different years and backfills same-year normalized duplicates', async () => {
+    const rows = [
+      { id: 1, title: 'The Film', release_date: '1980-01-01', vote_average: 7 },
+      { id: 2, title: ' the  film ', release_date: '1980-02-01', vote_average: 8 },
+      { id: 3, title: 'The Film', release_date: '2020-01-01', vote_average: 9 },
+    ];
+    const fetch: FetchLike = async (url) => ({ ok: true, status: 200, json: async () =>
+      url.includes('/popular') ? { results: rows, total_pages: 1 } : { ...rows.find(row => url.includes(`/movie/${row.id}?`)), revenue: Number(/\/movie\/(\d+)/.exec(url)?.[1]) * 100 } });
+    for (const category of ['movie-rating', 'movie-release-date', 'movie-gross-revenue']) {
+      const dataset = await buildProviderDataset(category, context(fetch, 2));
+      expect(dataset.items.map(item => item.sourceYear)).toEqual([1980, 2020]);
+      expect(prepareItems(dataset.items, 2).items).toHaveLength(2);
+    }
+  });
+
   it('maps SteamSpy rating and player count without inventing source years', async () => {
     const rating = await buildProviderDataset('game-rating', context(steamSpyFetch()));
-    expect(rating.items.map((entry) => entry.name)).toEqual(['Game C', 'Game A', 'Game B']);
+    expect(rating.items.map((entry) => entry.name)).toEqual(['Game A', 'Game B', 'Game C']);
     expect(rating.items.every((entry) => entry.sourceYear === null)).toBe(true);
 
     const players = await buildProviderDataset('game-player-count', context(steamSpyFetch()));

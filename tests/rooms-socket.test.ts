@@ -300,7 +300,7 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
         once<EngineState>(guestSocket, 'round:opened'),
       ]);
       expect(hostOpen.mode).toBe('PVP_SPEED');
-      expect(hostOpen.rulesVersion).toBe('pvp-speed-1.0.0');
+      expect(hostOpen.rulesVersion).toBe('pvp-speed-1.1.0');
       expect(hostOpen.question?.id).toBe(guestOpen.question?.id);
       expect(hostOpen.question?.closesAt).toBe(guestOpen.question?.closesAt);
       expect(hostOpen.question?.right).not.toHaveProperty('value');
@@ -402,7 +402,7 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
         once<EngineState>(guestSocket, 'question:advanced'),
       ]);
       expect(hostQuestion.mode).toBe('PVP_SCORE_RACE');
-      expect(hostQuestion.rulesVersion).toBe('pvp-score-race-1.0.0');
+      expect(hostQuestion.rulesVersion).toBe('pvp-score-race-1.1.0');
       expect(hostQuestion.question?.id).not.toBe(guestQuestion.question?.id);
       expect(hostQuestion.question?.right).not.toHaveProperty('value');
 
@@ -460,7 +460,7 @@ describe.skipIf(!hasDb)('Socket.IO shared-round speed room', () => {
         const opened = await once<EngineState>(hostSocket, 'round:opened');
         expect(opened.mode).toBe(mode);
         expect(opened.rulesVersion).toBe(
-          mode === 'PVP_SPEED_STREAK' ? 'pvp-speed-streak-1.0.1' : 'pvp-speed-hp-1.0.1',
+          mode === 'PVP_SPEED_STREAK' ? 'pvp-speed-streak-1.1.0' : 'pvp-speed-hp-1.1.0',
         );
       } finally {
         hostSocket.disconnect();

@@ -186,10 +186,13 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 
 | Mode | Rules version | Transport behavior |
 | --- | --- | --- |
-| `PVP_SPEED` | `pvp-speed-1.0.0` | Shared rounds; private acceptance; shared reveal. |
-| `PVP_SCORE_RACE` | `pvp-score-race-1.0.0` | 5-minute fixed race; private independent questions; immediate private correctness; public scores only. |
-| `PVP_SPEED_STREAK` | `pvp-speed-streak-1.0.1` | Shared rounds; reachable ×1.25/×1.5 streak multipliers; streak shown at reveal. |
-| `PVP_SPEED_HP` | `pvp-speed-hp-1.0.1` | Shared rounds; wrong/no answer loses HP; 0 HP eliminates; HP shown at reveal. |
+| `PVP_SPEED` | `pvp-speed-1.1.0` | Shared rounds; private acceptance; shared reveal. |
+| `PVP_SCORE_RACE` | `pvp-score-race-1.1.0` | 5-minute fixed race; private independent questions; immediate private correctness; public scores only. |
+| `PVP_SPEED_STREAK` | `pvp-speed-streak-1.1.0` | Shared rounds; reachable ×1.25/×1.5 streak multipliers; streak shown at reveal. |
+| `PVP_SPEED_HP` | `pvp-speed-hp-1.1.0` | Shared rounds; wrong/no answer loses HP; 0 HP eliminates; HP shown at reveal. |
+
+All multiplayer decks are shuffled and avoid reusing an item while an eligible
+alternative remains; pairs still require unequal values.
 
 ### Shared-round rules (PVP_SPEED / STREAK / HP)
 

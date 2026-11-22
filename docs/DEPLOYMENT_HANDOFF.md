@@ -169,9 +169,9 @@ disposable/staging database first to confirm counts.
 | Creator playable content | 5–200 items, ≥2 distinct values |
 | Room code | 6 chars from an unambiguous alphabet; unique |
 
-Rules-version corrections: `PVP_SPEED_STREAK` is `pvp-speed-streak-1.0.1`
+Rules-version corrections: `PVP_SPEED_STREAK` is `pvp-speed-streak-1.1.0`
 (×1.25 at streak 3, ×1.5 at 5; the unreachable ×2/streak-8 tier was removed).
-`PVP_SPEED_HP` is `pvp-speed-hp-1.0.1`: starting/max HP 100, 25 damage
+`PVP_SPEED_HP` is `pvp-speed-hp-1.1.0`: starting/max HP 100, 25 damage
 on wrong/timeout, and 10 HP healed per correct answer, capped at 100. All 11
 catalog IDs have adapters wired in source; availability still depends on usable
 published content, configuration and freshness. This work is not yet deployed.
@@ -234,8 +234,9 @@ prints tokens and never calls a provider.
 
 ## 12. Known limitations
 
-- Current hosted SHA, migration history, configuration and verification results
-  are not established by this document. Run the HTTP and creator verifiers and
+- The last observed hosted baseline was `05a9390`; the newer local changes are
+  not established as deployed. Migration history, current configuration and
+  verification results must be checked on the target. Run the HTTP and creator verifiers and
   multi-client runner against the designated target and record their results.
 - Single process only; no Redis adapter / multi-instance support.
 - Live match restart recovery is not implemented (cancelled on boot).
@@ -244,7 +245,8 @@ prints tokens and never calls a provider.
   Metrika currently documents 100 free requests per month; the default 20-item
   refresh uses two requests per category without automatic retries. Dry runs
   consume requests too, and no local monthly quota ledger or automatic upgrade
-  exists. Verify access and terms before a later refresh.
+  exists. Remaining quota is unknown; recheck access and terms before refresh.
+- Twitch follower totals could use the [official Twitch API](https://dev.twitch.tv/docs/api/reference/#get-channel-followers) without Metrika’s monthly quota, but it requires user OAuth authorization, a user access token and renewal, and is subject to Twitch rate limits. The available client ID and secret alone are insufficient; this alternative is not implemented. Spotify’s official artist endpoint does not expose monthly listeners, so that category remains unresolved without a suitable provider.
 - Metrika data has a 14-day hard freshness limit based on the oldest source
   collection time. Stale or missing data blocks new solo sessions, room
   creation and room starts. The MusicBrainz album-count and release-date

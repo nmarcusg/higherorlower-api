@@ -1,3 +1,4 @@
+import { ItemDeck } from './item-deck.js';
 import { randomUUID } from 'node:crypto';
 import type { RoomSettings, ScoringMode, StreakThreshold } from './presets';
 
@@ -189,11 +190,10 @@ export class SpeedEngine {
   readonly mode: SharedEngineMode;
 
   private readonly settings: EngineSettings;
-  private readonly items: EngineItem[];
+  private readonly deck: ItemDeck;
   private readonly players = new Map<string, PlayerState>();
   private readonly answers = new Map<string, StoredAnswer>();
   private readonly receipts = new Map<string, Map<string, AnswerAck>>();
-  private readonly random: () => number;
   private readonly questionIds: () => string;
 
   private phaseValue: EnginePhase = 'COUNTDOWN';
@@ -217,7 +217,7 @@ export class SpeedEngine {
     if (input.items.length < 2) {
       throw new EngineError(400, 'NOT_ENOUGH_ITEMS', 'The room content needs at least two items.');
     }
-    if (new Set(input.items.map((item) => item.value)).size < 2) {
+    if (!input.items.some((a) => input.items.some((b) => a.id !== b.id && a.value !== b.value))) {
       throw new EngineError(400, 'NOT_ENOUGH_DISTINCT_VALUES', 'The room content needs at least two distinct values.');
     }
     if (input.players.length < 2) {
@@ -230,8 +230,7 @@ export class SpeedEngine {
       input.settings.mode === 'PVP_SPEED_STREAK' || input.settings.mode === 'PVP_SPEED_HP'
         ? input.settings.mode
         : 'PVP_SPEED';
-    this.items = input.items;
-    this.random = input.random ?? Math.random;
+    this.deck = new ItemDeck(input.items, input.random ?? Math.random);
     this.questionIds = input.questionIds ?? randomUUID;
     this.settings = {
       countdownMs: clampInt(input.settings.countdownMs, 0, 60_000),
@@ -311,7 +310,7 @@ export class SpeedEngine {
   }
 
   private openQuestion(opensAt: number, events: EngineEvent[]): void {
-    const pair = this.pickPair();
+    const pair = this.deck.pair();
     this.answers.clear();
     this.roundResultValue = null;
     this.questionValue = {
@@ -335,27 +334,6 @@ export class SpeedEngine {
       if (streak >= threshold.atStreak) multiplier = threshold.multiplier;
     }
     return multiplier;
-  }
-
-  private pickPair(): { left: EngineItem; right: EngineItem } {
-    const pick = (): EngineItem => {
-      const index = Math.min(
-        this.items.length - 1,
-        Math.max(0, Math.floor(this.random() * this.items.length)),
-      );
-      return this.items[index];
-    };
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const left = pick();
-      const right = pick();
-      if (left.id !== right.id && left.value !== right.value) return { left, right };
-    }
-    for (const left of this.items) {
-      for (const right of this.items) {
-        if (left.id !== right.id && left.value !== right.value) return { left, right };
-      }
-    }
-    throw new EngineError(400, 'NOT_ENOUGH_DISTINCT_VALUES', 'No comparable pair exists.');
   }
 
   private reveal(at: number, events: EngineEvent[]): void {

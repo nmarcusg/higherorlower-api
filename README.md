@@ -235,6 +235,13 @@ in the `categories` table. All 11 IDs have an adapter wired in source; this does
 not establish that all 11 have playable real data in a particular environment.
 They use TMDB, SteamSpy, IGDB, YouTube, local MusicBrainz snapshots, and Metrika.
 
+Local refresh defaults to up to 100 items per non-Metrika category and 20 per
+Metrika category (actual counts depend on eligible provider results). TMDB
+popular-movie pagination is bounded and backfills invalid or duplicate results.
+SteamSpy game ratings use eligible titles with at least 50 reviews from its
+activity pool, rather than selecting only the highest ratings. Refresh is needed
+to populate an existing deployment with the larger pools.
+
 - `SUPPORTED` — playable real content, adapter and provider credentials present,
   and the last refresh did not fail.
 - `DEGRADED` — playable, but only synthetic content, cached content without
@@ -251,9 +258,10 @@ call a provider, and public previews never include numeric values.
 Metrika currently documents 100 free requests per month. With the default 20
 items, a full successful refresh uses two requests per Metrika category, with
 no automatic retries; a dry run also makes provider requests. The account quota
-is shared and there is no local monthly usage ledger. The observed Metrika
-requests returned HTTP 403 with quota exhausted and reset on 2026-12-01; access
-and metric results remain unverified. No automatic upgrade or renewal is made.
+is shared and there is no local monthly usage ledger, so remaining quota is
+unknown. Earlier Metrika requests returned HTTP 403 with quota exhausted and a
+reported reset of 2026-12-01; recheck access before refreshing. Metric results
+remain unverified. No automatic upgrade or renewal is made.
 
 ## Guest rooms
 
@@ -287,7 +295,7 @@ successful start do not alter the active snapshot.
   and standings are withheld until the synchronized reveal.
 - `PVP_SCORE_RACE`: fixed 5-minute race, private independent questions, +1 per
   correct, 0 for wrong, equal feedback delay; public scores only.
-- `PVP_SPEED_STREAK` (`pvp-speed-streak-1.0.1`): `PVP_SPEED` timing with
+- `PVP_SPEED_STREAK` (`pvp-speed-streak-1.1.0`): `PVP_SPEED` timing with
   ×1.25/×1.5 multipliers at streaks 3/5; wrong/timeout resets. The original ×2
   tier at streak 8 was unreachable in a five-round match and was removed.
 - `PVP_SPEED_HP`: `PVP_SPEED` timing with 100 starting/max HP, 25 damage on wrong/timeout, and 10 HP healed per correct answer (capped at 100);

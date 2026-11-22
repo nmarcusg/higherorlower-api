@@ -185,7 +185,7 @@ async function refreshOne(
     if (!Number.isFinite(collectedAt) || collectedAt > now) {
       throw new RefreshValidationError('Provider collection timestamp is invalid or in the future.');
     }
-    const prepared = prepareItems(dataset.items, options.maxItems ?? 20);
+    const prepared = prepareItems(dataset.items, context.maxItems);
 
     if (options.dryRun) {
       const existing = await prisma.playset.findUnique({
@@ -300,7 +300,7 @@ export async function refreshCatalog(
   const context: ProviderContext = {
     fetch: fetchImpl,
     timeoutMs: Math.max(1_000, options.timeoutMs ?? 15_000),
-    maxItems: Math.min(MAX_ITEMS, Math.max(MIN_ITEMS, options.maxItems ?? 20)),
+    maxItems: Math.min(MAX_ITEMS, Math.max(MIN_ITEMS, options.maxItems ?? 100)),
     tmdbApiKey: env.tmdbApiKey,
     youtubeApiKey: env.providerKeys.youtube,
     metrikaApiToken: env.providerKeys.metrikaApiToken,
@@ -312,7 +312,10 @@ export async function refreshCatalog(
 
   const outcomes: RefreshOutcome[] = [];
   for (const id of ids) {
-    outcomes.push(await refreshOne(prisma, env, id, options, context, now));
+    const categoryContext = options.maxItems === undefined && (id === 'twitch-followers' || id === 'music-monthly-listeners')
+      ? { ...context, maxItems: 20 }
+      : context;
+    outcomes.push(await refreshOne(prisma, env, id, options, categoryContext, now));
   }
   return outcomes;
 }

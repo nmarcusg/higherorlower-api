@@ -153,3 +153,29 @@ creator verifier and multi-client runner against the designated staging target;
 confirm the exact SHA with `--expect-commit`. Verify production configuration and
 content separately before release. A health response alone does not prove the
 expected revision is serving traffic.
+
+
+## Acceptance for the current local release
+
+The last observed hosted baseline was `05a9390`; the local catalog, HP and
+deck changes require a new deployment and are not covered by earlier results.
+Use a designated staging target and database, and record the target, commit,
+commands, results, skips and cleanup. The following commands create persistent
+test records; inspect cleanup output as described above.
+
+1. Apply the controlled release process in [deployment operations](DEPLOYMENT_HANDOFF.md), then run `verify:deployed` with `--expect-commit <release-sha>` and `verify:creator` with a designated test account. Check cleanup output separately.
+2. Refresh the intended catalog with real provider data, including both Metrika categories once access and quota are confirmed. Check `GET /api/v1/categories` for all 11 playable categories and their freshness; the earlier nine-category local ingestion is not hosted proof.
+3. Run the multi-client runner for each mode against staging:
+
+```bash
+npm run multiplayer:run -- --base <staging-url> --players 2 --mode PVP_SPEED
+npm run multiplayer:run -- --base <staging-url> --players 2 --mode PVP_SPEED_STREAK
+npm run multiplayer:run -- --base <staging-url> --players 2 --mode PVP_SPEED_HP
+npm run multiplayer:run -- --base <staging-url> --players 2 --mode PVP_SCORE_RACE --timeout-ms 420000
+```
+
+4. Separately exercise HP damage, correct-answer healing and the 100 HP cap, and verify rules versions and deck behavior. A successful general runner alone does not prove those cases.
+5. Set and verify the exact intended frontend origins (`https://higher-lower-deluxe.vercel.app`, `http://localhost:3000`, `http://localhost:3001`) and proxy topology. From the actual browser, check allowed and rejected HTTP origins and Socket.IO polling and WebSocket connections, including reconnect. Confirm client IP and rate-limit behavior through the deployed proxy.
+
+Do not treat staging success as proof of production configuration or content;
+repeat the relevant checks on the intended deployment with suitable test data.

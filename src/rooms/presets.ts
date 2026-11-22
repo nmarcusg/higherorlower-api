@@ -59,14 +59,14 @@ const BASE = {
 export const PVP_SPEED_PRESET: RoomSettings = Object.freeze({
   ...BASE,
   mode: 'PVP_SPEED',
-  rulesVersion: 'pvp-speed-1.0.0',
+  rulesVersion: 'pvp-speed-1.1.0',
   scoringMode: 'speed',
 });
 
 export const PVP_SCORE_RACE_PRESET: RoomSettings = Object.freeze({
   ...BASE,
   mode: 'PVP_SCORE_RACE',
-  rulesVersion: 'pvp-score-race-1.0.0',
+  rulesVersion: 'pvp-score-race-1.1.0',
   scoringMode: 'speed',
   matchDurationMs: 300_000,
   feedbackDelayMs: 500,
@@ -81,7 +81,7 @@ export const PVP_SPEED_STREAK_PRESET: RoomSettings = Object.freeze({
   // Correction: the original preset advertised a ×2 tier at streak 8, but the
   // five-round match can never reach it. Keep the five-round length and the
   // reachable thresholds only.
-  rulesVersion: 'pvp-speed-streak-1.0.1',
+  rulesVersion: 'pvp-speed-streak-1.1.0',
   scoringMode: 'streak',
   streakThresholds: [
     { atStreak: 3, multiplier: 1.25 },
@@ -92,7 +92,7 @@ export const PVP_SPEED_STREAK_PRESET: RoomSettings = Object.freeze({
 export const PVP_SPEED_HP_PRESET: RoomSettings = Object.freeze({
   ...BASE,
   mode: 'PVP_SPEED_HP',
-  rulesVersion: 'pvp-speed-hp-1.0.1',
+  rulesVersion: 'pvp-speed-hp-1.1.0',
   scoringMode: 'hp',
   maxHp: 100,
   wrongDamage: 25,

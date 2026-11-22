@@ -3,6 +3,7 @@ import albumCounts from './data/artist-album-counts.snapshot.json';
 import albumDates from './data/album-release-date.snapshot.json';
 import { buildMetrikaItems } from './metrika';
 import { categoryDefinition } from './definitions';
+import { normalizeItemName } from '../playsets/validation';
 
 /**
  * Provider adapters for catalog refresh.
@@ -153,14 +154,26 @@ function datasetFor(categoryId: string, items: ProviderItem[]): ProviderDataset 
   };
 }
 
-async function tmdbPopular(ctx: ProviderContext): Promise<Record<string, unknown>[]> {
+async function* tmdbPopular(ctx: ProviderContext): AsyncGenerator<Record<string, unknown>> {
   if (!ctx.tmdbApiKey) throw new ProviderError('TMDB_API_KEY is not configured.');
-  const url = `${TMDB_HOST}/3/movie/popular?api_key=${encodeURIComponent(ctx.tmdbApiKey)}&language=en-US&page=1`;
-  const payload = asRecord(await readJson(ctx, url));
-  const results = Array.isArray(payload?.results) ? payload.results : [];
-  return results
-    .map((entry) => asRecord(entry))
-    .filter((entry): entry is Record<string, unknown> => entry !== null);
+  // Allow backfill for invalid and duplicate entries while bounding provider traffic.
+  const maxPages = Math.min(20, Math.max(2, Math.ceil(ctx.maxItems / 20) * 2));
+  const seen = new Set<number>();
+  for (let page = 1; page <= maxPages; page++) {
+    const url = `${TMDB_HOST}/3/movie/popular?api_key=${encodeURIComponent(ctx.tmdbApiKey)}&language=en-US&page=${page}`;
+    const payload = asRecord(await readJson(ctx, url));
+    const results = Array.isArray(payload?.results) ? payload.results : [];
+    if (!results.length) break;
+    let newIds = 0;
+    for (const value of results) {
+      const row = asRecord(value);
+      if (!row || typeof row.id !== 'number' || seen.has(row.id)) continue;
+      seen.add(row.id);
+      newIds++;
+      yield row;
+    }
+    if (!newIds || (typeof payload?.total_pages === 'number' && page >= payload.total_pages)) break;
+  }
 }
 
 async function tmdbDetails(
@@ -174,11 +187,15 @@ async function tmdbDetails(
 
 async function buildMovieRating(ctx: ProviderContext): Promise<ProviderDataset> {
   const items: ProviderItem[] = [];
-  for (const row of await tmdbPopular(ctx)) {
+  const seenNames = new Set<string>();
+  for await (const row of tmdbPopular(ctx)) {
     const name = typeof row.title === 'string' ? row.title : null;
     const vote = typeof row.vote_average === 'number' ? row.vote_average : null;
     if (!name || vote === null || vote <= 0) continue;
     const date = releaseDate(row.release_date);
+    const key = `${normalizeItemName(name).toLowerCase()}|${yearOf(date) ?? ''}`;
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
     items.push({
       name,
       value: vote,
@@ -194,11 +211,15 @@ async function buildMovieRating(ctx: ProviderContext): Promise<ProviderDataset> 
 
 async function buildMovieReleaseDate(ctx: ProviderContext): Promise<ProviderDataset> {
   const items: ProviderItem[] = [];
-  for (const row of await tmdbPopular(ctx)) {
+  const seenNames = new Set<string>();
+  for await (const row of tmdbPopular(ctx)) {
     const name = typeof row.title === 'string' ? row.title : null;
     const date = releaseDate(row.release_date);
     const days = date ? epochDays(date) : null;
     if (!name || !date || days === null) continue;
+    const key = `${normalizeItemName(name).toLowerCase()}|${yearOf(date) ?? ''}`;
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
     items.push({
       name,
       value: days,
@@ -214,8 +235,8 @@ async function buildMovieReleaseDate(ctx: ProviderContext): Promise<ProviderData
 
 async function buildMovieRevenue(ctx: ProviderContext): Promise<ProviderDataset> {
   const items: ProviderItem[] = [];
-  const candidates = (await tmdbPopular(ctx)).slice(0, Math.max(ctx.maxItems, 20));
-  for (const candidate of candidates) {
+  const seenNames = new Set<string>();
+  for await (const candidate of tmdbPopular(ctx)) {
     const id = typeof candidate.id === 'number' ? candidate.id : null;
     if (id === null) continue;
     const details = await tmdbDetails(ctx, id);
@@ -229,6 +250,9 @@ async function buildMovieRevenue(ctx: ProviderContext): Promise<ProviderDataset>
     const revenue = typeof details.revenue === 'number' ? details.revenue : 0;
     if (!name || revenue <= 0) continue;
     const date = releaseDate(details.release_date);
+    const key = `${normalizeItemName(name).toLowerCase()}|${yearOf(date) ?? ''}`;
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
     items.push({
       name,
       value: revenue,
@@ -276,7 +300,6 @@ async function buildGameRating(ctx: ProviderContext): Promise<ProviderDataset> {
       const percentage = total === 0 ? 0 : (entry.positive / total) * 100;
       return { name: entry.name, value: Math.round(percentage) };
     })
-    .sort((a, b) => b.value - a.value)
     .slice(0, ctx.maxItems);
 
   return datasetFor(
