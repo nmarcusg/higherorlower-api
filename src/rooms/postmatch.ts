@@ -38,7 +38,7 @@ export async function createRematch(
     }
     if (member.actorId !== session.hostActorId) throw ApiError.forbidden('Only the host can create a rematch.');
     if (!session.roomCode) throw ApiError.conflict('This room no longer has a room code.', 'ROOM_NOT_JOINABLE');
-    const eligible = session.results.filter((result) => result.status === 'FINALIZED' && result.credentialExpiresAt.getTime() > now);
+    const eligible = session.results.filter((result) => result.role === 'PLAYER' && result.status === 'FINALIZED' && result.credentialExpiresAt.getTime() > now);
     const host = eligible.find((result) => result.actorId === session.hostActorId);
     if (!host) throw ApiError.conflict('The host is not eligible for a rematch.', 'ROOM_NOT_JOINABLE');
     const id = randomUUID();
@@ -79,7 +79,7 @@ export async function transferFinishedHost(
     if (session.kind !== 'ROOM' || session.status !== 'FINISHED' || !session.finishedAt ||
         now - session.finishedAt.getTime() < HOST_GRACE_MS || connectedActorIds.has(session.hostActorId) ||
         typeof settingsObject(session.settings).nextSessionId === 'string') return null;
-    const successor = session.results.filter((result) => result.status === 'FINALIZED' && connectedActorIds.has(result.actorId) && result.credentialExpiresAt.getTime() > now)
+    const successor = session.results.filter((result) => result.role === 'PLAYER' && result.status === 'FINALIZED' && connectedActorIds.has(result.actorId) && result.credentialExpiresAt.getTime() > now)
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))[0];
     if (!successor) return null;
     await tx.gameSession.update({ where: { id: sessionId }, data: { hostActorId: successor.actorId, hostTokenHash: successor.tokenHash } });
@@ -97,10 +97,31 @@ export async function cancelSoleDisconnectedLobby(
     `;
     if (!locked.length) return false;
     const session = await tx.gameSession.findUniqueOrThrow({ where: { id: sessionId }, include: { results: { where: { status: 'ACTIVE' } } } });
-    if (session.kind !== 'ROOM' || session.status !== 'LOBBY' || session.results.length !== 1 || session.results[0].actorId !== actorId) return false;
+    const playerMembers = session.results.filter((result) => result.role === 'PLAYER');
+    if (session.kind !== 'ROOM' || session.status !== 'LOBBY' || playerMembers.length !== 1 || playerMembers[0].actorId !== actorId) return false;
     await tx.gameSession.update({ where: { id: sessionId }, data: { status: 'CANCELLED', finishedAt: new Date(now) } });
     await tx.gameResult.updateMany({ where: { sessionId, status: 'ACTIVE' }, data: { status: 'ABANDONED', finishedAt: new Date(now) } });
     return true;
+  });
+}
+
+/** Transfer a lobby host immediately when the host is absent. */
+export async function transferLobbyHost(
+  prisma: PrismaClient, sessionId: string, connectedPlayerActorIds: ReadonlySet<string>, now = Date.now(),
+): Promise<string | null> {
+  return prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "game_sessions" WHERE "id" = ${sessionId} FOR UPDATE
+    `;
+    if (!locked.length) return null;
+    const session = await tx.gameSession.findUniqueOrThrow({ where: { id: sessionId }, include: { results: true } });
+    if (session.kind !== 'ROOM' || session.status !== 'LOBBY' || connectedPlayerActorIds.has(session.hostActorId)) return null;
+    const successor = session.results
+      .filter((result) => result.role === 'PLAYER' && result.status === 'ACTIVE' && connectedPlayerActorIds.has(result.actorId) && result.credentialExpiresAt.getTime() > now)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))[0];
+    if (!successor) return null;
+    await tx.gameSession.update({ where: { id: sessionId }, data: { hostActorId: successor.actorId, hostTokenHash: successor.tokenHash } });
+    return successor.actorId;
   });
 }
 

@@ -189,6 +189,36 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /rooms/spectate:
+    post:
+      tags: [Rooms]
+      summary: Join a room as a read-only leaderboard spectator.
+      description: >-
+        Uses a room code and nickname. Spectators do not consume player slots,
+        cannot answer or control the room, and never receive questions or answers.
+        At most 10 active spectator credentials are allowed per room.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRoomRequest'
+      responses:
+        '201':
+          description: Spectator credentials; attach Socket.IO using sessionId and gameToken.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomCredentialResponse'
+        '400':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /rooms/{id}:
     get:
       tags: [Rooms]
@@ -282,8 +312,9 @@ paths:
       tags: [Rooms]
       summary: Leave the room.
       description: >-
-        Leaving revokes this participant's credential. A host leaving cancels the
-        room during lobby or active play; remaining participants keep valid read credentials.
+        Leaving revokes this participant's credential. During pregame, a host leaving
+        preserves a multi-player lobby and immediately elects a connected player;
+        a sole-player lobby dissolves. During active play host leave cancels the match.
         In a finished room, leaving revokes only this session credential, preserves
         the saved result, and excludes that participant from a later rematch.
       security:
@@ -292,7 +323,7 @@ paths:
         - $ref: '#/components/parameters/RoomId'
       responses:
         '200':
-          description: Left; host leave cancels a lobby or active room, not a finished room.
+          description: Left; multi-player pregame ownership transfers, active host leave cancels, finished scores remain.
           content:
             application/json:
               schema:
@@ -1132,6 +1163,18 @@ components:
           type: integer
         eliminated:
           type: boolean
+        role:
+          type: string
+          enum: [PLAYER, SPECTATOR]
+        disconnectCount:
+          type: integer
+          minimum: 0
+        eliminationReason:
+          type: [string, 'null']
+        maxStreak:
+          type: integer
+        finalHp:
+          type: [integer, 'null']
         joinedAt:
           type: string
           format: date-time
@@ -1172,6 +1215,9 @@ components:
               type: string
             isHost:
               type: boolean
+            role:
+              type: string
+              enum: [PLAYER, SPECTATOR]
         players:
           type: array
           items:

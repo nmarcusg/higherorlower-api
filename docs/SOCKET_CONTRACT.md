@@ -66,7 +66,7 @@ HP elimination does not remove it). This mirrors the solo terminal grace policy.
 - After 30 seconds, receipt retries expire. A finished postmatch room remains
   available for up to 30 minutes independently of the receipt window; a cancelled
   room is closed after its terminal retention period.
-- **Host leave vs host end:** during lobby or active play, host leave cancels the room, revokes the departing
+- **Host leave vs host end:** during active play or a sole-player lobby, host leave cancels the room, revokes the departing
   host credential and removes that host's runtime/socket/receipt authority
   immediately while other valid participants keep the terminal receipt window.
   Host end (`POST /rooms/:id/end`) cancels without revoking the host; retained
@@ -265,7 +265,7 @@ alternative remains; pairs still require unequal values.
 - Server queue-processing time is authoritative for deadlines and scoring.
 - Socket.IO is configured with a 16 KiB max message size, ping timeouts and the
   same frontend-origin allowlist as Express.
-- Limits: 40 concurrent connections per IP and 20 answer/resync events per socket
+- Limits: 50 concurrent connections per IP and 20 answer/resync events per socket
   per second by default (`SOCKET_MAX_CONNECTIONS_PER_IP`,
   `SOCKET_MAX_EVENTS_PER_SECOND`). The multi-client runner is
   `npm run multiplayer:run`.
@@ -273,3 +273,48 @@ alternative remains; pairs still require unequal values.
 Score Race leaderboard updates are coalesced per room over a 100 ms window.
 Private answer feedback remains immediate; final standings flush before match-end
 events. Event names and payload shapes remain unchanged.
+
+
+## Spectators, disconnect warnings and lobby ownership
+
+`POST /api/v1/rooms/spectate` accepts `{code,nickname}` and returns spectator
+`sessionId`, `gameToken`, `roomCode`, and safe room state. Attach using the same
+Socket.IO handshake. Each room allows at most 10 spectators independently of its
+35 player slots. The defaults allow 50 socket connections/IP, with at most 10
+permanent spectator connections/IP. Spectators cannot start, kick, end, answer,
+consume player slots, satisfy minimum players, or become host.
+
+Spectators and players forfeited from the current match receive `room:state`
+with `readOnly:true`, standings, player connection/forfeit/disconnect metadata,
+mode stats and clock data. They never receive question pairs, item values,
+answer choices or reveal answers. Live state includes `serverNow`,
+`phaseEndsAt`, `roundClosesAt` and `matchEndsAt` as applicable. Clients animate
+countdowns from these deadlines; they must not send authoritative elapsed time.
+Updates are coalesced over 100 ms. Lobby and persisted postmatch projections use
+null active deadlines. The same restricted shape is used by attach, resync,
+phase transitions and match-end events.
+
+During a RUNNING match only, a confirmed registered player connection loss is
+persisted. First loss produces warning 1: there is no reconnect deadline and no
+automatic forfeiture. Timers and normal round penalties continue. The second
+loss immediately forfeits the current match with `DISCONNECT_FORFEIT`; earned
+score/stats remain, no new answers are accepted, and reconnect returns to the
+read-only view until match end. Disconnects in a lobby, after match end, for
+spectators, or for sockets displaced by an authenticated replacement do not
+count. A browser refresh that actually drops the current connection can count.
+
+`room:disconnect:warning` includes `disconnectCount`, `remaining`, and applicable
+actor/session/reconnect/forfeited metadata. A disconnected browser cannot receive
+its warning until it reconnects; the frontend should also show a local connection
+warning. `room:player:forfeited` identifies the actor, reason and server time.
+Forfeiture lasts one match: eligible PLAYER identities can enter a rematch with
+fresh disconnect counts. Permanent spectators rejoin the successor by its room
+code through `/spectate`; they are not copied into player memberships.
+
+In multi-player pregame lobbies an absent/departing host is replaced immediately
+by the earliest-joined connected unrevoked PLAYER, with actor ID breaking ties.
+Spectators are excluded. With no connected candidate, ownership waits for a
+player to connect. A sole-player lobby dissolves on detected host disconnect.
+During active play the existing host remains owner; finished-room absence still
+uses the separate 30-second grace policy. Returning former hosts do not reclaim
+ownership automatically.

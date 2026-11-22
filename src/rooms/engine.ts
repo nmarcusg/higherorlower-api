@@ -81,6 +81,14 @@ export interface StandingsEntry {
   maxStreak: number;
   hp: number;
   eliminated: boolean;
+  forfeitReason?: string | null;
+}
+
+export interface WatchState {
+  sessionId: string; mode: string; rulesVersion: string; status: 'RUNNING' | 'FINISHED';
+  phase: EnginePhase; serverNow: number; stateVersion: number; roundNumber: number;
+  totalRounds: number; roundClosesAt: number | null; matchEndsAt: number | null; phaseEndsAt: number | null;
+  standings: StandingsEntry[];
 }
 
 export type SharedEngineMode = 'PVP_SPEED' | 'PVP_SPEED_STREAK' | 'PVP_SPEED_HP';
@@ -149,6 +157,7 @@ interface PlayerState {
   maxStreak: number;
   hp: number;
   eliminated: boolean;
+  forfeitReason: string | null;
 }
 
 interface StoredAnswer {
@@ -256,6 +265,7 @@ export class SpeedEngine {
         maxStreak: 0,
         hp: this.settings.maxHp,
         eliminated: false,
+        forfeitReason: null,
       });
     }
   }
@@ -274,6 +284,27 @@ export class SpeedEngine {
 
   get finishedAt(): number | null {
     return this.finishedAtValue;
+  }
+
+  forfeitPlayer(actorId: string, reason = 'DISCONNECT_FORFEIT'): void {
+    const player = this.players.get(actorId);
+    if (!player) throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
+    if (player.forfeitReason) return;
+    player.eliminated = true;
+    player.forfeitReason = reason;
+    this.stateVersionValue += 1;
+  }
+
+  watchState(now: number): WatchState {
+    return { sessionId: this.sessionId, mode: this.mode, rulesVersion: this.rulesVersion,
+      status: this.phaseValue === 'FINISHED' ? 'FINISHED' : 'RUNNING', phase: this.phaseValue,
+      serverNow: now, stateVersion: this.stateVersionValue,
+      roundNumber: Math.min(this.roundIndex + 1, this.settings.roundCount), totalRounds: this.settings.roundCount,
+      roundClosesAt: this.questionValue?.closesAt ?? null, matchEndsAt: null,
+      phaseEndsAt: this.phaseValue === 'COUNTDOWN' ? this.startsAtValue
+        : this.phaseValue === 'QUESTION' ? this.questionValue?.closesAt ?? null
+        : this.phaseValue === 'REVEAL' ? this.questionValue?.revealEndsAt ?? null : null,
+      standings: this.standings() };
   }
 
   get roundNumber(): number {
@@ -387,6 +418,7 @@ export class SpeedEngine {
         maxStreak: player.maxStreak,
         hp: player.hp,
         eliminated: player.eliminated,
+        forfeitReason: player.forfeitReason,
       };
     });
     this.roundResultValue = {
@@ -568,6 +600,7 @@ export class SpeedEngine {
         maxStreak: player.maxStreak,
         hp: player.hp,
         eliminated: player.eliminated,
+        forfeitReason: player.forfeitReason,
       };
     });
   }
@@ -588,7 +621,7 @@ export class SpeedEngine {
       eliminated: player.eliminated,
       maxStreak: player.maxStreak,
       finalHp: this.settings.scoringMode === 'hp' ? player.hp : null,
-      eliminationReason: player.eliminated ? 'HP_DEPLETED' : null,
+      eliminationReason: player.forfeitReason ?? (player.eliminated ? 'HP_DEPLETED' : null),
     }));
   }
 }

@@ -27,7 +27,7 @@ by the implementation sandbox network.
   dry-run by default; `--apply` deletes only terminal sessions older than the
   retention window and their results.
 - Socket limits:
-  `SOCKET_MAX_CONNECTIONS_PER_IP` (default 40) and
+  `SOCKET_MAX_CONNECTIONS_PER_IP` (default 50) and
   `SOCKET_MAX_EVENTS_PER_SECOND` (default 20), plus the existing 16 KiB socket
   message cap and HTTP body caps.
 - Restart/expiry behavior documented and covered by existing tests:

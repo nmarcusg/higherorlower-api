@@ -20,7 +20,7 @@ describe('score race standings batching', () => {
       stateFor: () => ({ you: { actorId: 'a', nickname: 'A' }, stateVersion: 1 }),
     };
     const room = {
-      sessionId: 'room', roomCode: 'ABCD', engine, sockets: new Map([['a', socket]]),
+      sessionId: 'room', roomCode: 'ABCD', engine, sockets: new Map([['a', socket]]), spectators: new Map(), disconnectCounts: new Map(),
       queue: Promise.resolve(), finalizing: false, finalized: false,
       terminalStatus: null, terminalAt: null,
     } as unknown as ActiveRoom;

@@ -2,10 +2,10 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { RoomRuntime, type RoomSocket, type ActiveRoom } from '../src/rooms/runtime';
 import { getRoomState } from '../src/rooms/service';
-import { cancelSoleDisconnectedLobby, transferFinishedHost } from '../src/rooms/postmatch';
+import { cancelSoleDisconnectedLobby, transferFinishedHost, transferLobbyHost } from '../src/rooms/postmatch';
 
 vi.mock('../src/rooms/service', () => ({ getRoomState: vi.fn(), readRoomSettings: vi.fn() }));
-vi.mock('../src/rooms/postmatch', () => ({ cancelSoleDisconnectedLobby: vi.fn(), transferFinishedHost: vi.fn() }));
+vi.mock('../src/rooms/postmatch', () => ({ cancelSoleDisconnectedLobby: vi.fn(), transferFinishedHost: vi.fn(), transferLobbyHost: vi.fn() }));
 
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 const socket = (id: string): RoomSocket => ({ id, emit: vi.fn(), disconnect: vi.fn() });
@@ -16,22 +16,23 @@ describe('postmatch runtime presence', () => {
   let runtime: RoomRuntime;
   let status: 'FINISHED' | 'LOBBY';
   const results = [
-    { actorId: 'host', nickname: 'Host', status: 'FINALIZED' },
-    { actorId: 'early', nickname: 'Early', status: 'FINALIZED' },
-    { actorId: 'late', nickname: 'Late', status: 'FINALIZED' },
+    { actorId: 'host', nickname: 'Host', status: 'FINALIZED', role: 'PLAYER' },
+    { actorId: 'early', nickname: 'Early', status: 'FINALIZED', role: 'PLAYER' },
+    { actorId: 'late', nickname: 'Late', status: 'FINALIZED', role: 'PLAYER' },
   ];
   beforeEach(() => {
     vi.clearAllMocks(); now = 1_000; host = 'host'; status = 'FINISHED';
     vi.mocked(getRoomState).mockImplementation(async (_p, _s, token) => ({
       sessionId: 'room', roomCode: 'CODE', status, phase: status,
       finishedAt: new Date(1_000).toISOString(), hostActorId: host,
-      you: { actorId: token, nickname: token, isHost: token === host }, players: [],
+      you: { actorId: token, nickname: token, isHost: token === host, role: 'PLAYER' }, players: [],
     } as never));
     vi.mocked(transferFinishedHost).mockImplementation(async (_p, _s, connected) => {
       host = ['early', 'late'].find(id => connected.has(id)) ?? host;
       return host;
     });
     vi.mocked(cancelSoleDisconnectedLobby).mockResolvedValue(true);
+    vi.mocked(transferLobbyHost).mockResolvedValue(null);
     runtime = new RoomRuntime({ prisma: { gameSession: { findUnique: async () => ({
       status: 'FINISHED', hostActorId: host, results, settings: {},
     }) } } as unknown as PrismaClient, finalizer: { finalize: async () => {} }, now: () => now });
@@ -64,7 +65,7 @@ describe('postmatch runtime presence', () => {
   it('migrates the finished engine after receipt expiry without disconnecting', async () => {
     const guest = socket('early');
     const room = { sessionId: 'room', roomCode: 'CODE', terminalStatus: 'FINISHED', terminalAt: now,
-      sockets: new Map([['early', guest]]), queue: Promise.resolve(), hostAbsentSince: null,
+      sockets: new Map([['early', guest]]), spectators: new Map(), disconnectCounts: new Map(), queue: Promise.resolve(), hostAbsentSince: null,
       postmatchChecking: false, postmatchDirty: false, hostTransferAttempted: false,
       engine: { stateFor: () => ({ you: { actorId: 'early', nickname: 'Early' } }) },
     } as unknown as ActiveRoom;

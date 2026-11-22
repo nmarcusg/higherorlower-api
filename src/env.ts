@@ -36,7 +36,7 @@ const EnvSchema = z.object({
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
   // Socket.IO limits. Connection cap is per client IP; event cap is per socket
   // per second (answers/resync).
-  SOCKET_MAX_CONNECTIONS_PER_IP: z.coerce.number().int().min(1).max(1_000).default(40),
+  SOCKET_MAX_CONNECTIONS_PER_IP: z.coerce.number().int().min(1).max(1_000).default(50),
   SOCKET_MAX_EVENTS_PER_SECOND: z.coerce.number().int().min(1).max(1_000).default(20),
   // Live provider import only; fixtures never need these.
   TMDB_API_KEY: z.string().optional(),

@@ -20,7 +20,7 @@ export interface RoomSocketDeps {
 }
 
 const DEFAULT_LIMITS: RoomSocketLimits = {
-  maxConnectionsPerIp: 40,
+  maxConnectionsPerIp: 50,
   maxEventsPerSecond: 20,
 };
 
@@ -43,6 +43,7 @@ function safeError(err: unknown): { code: string; message: string } {
 export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustProxy = 0 }: RoomSocketDeps): void {
   const limitsValue: RoomSocketLimits = { ...DEFAULT_LIMITS, ...limits };
   const connectionsByIp = new Map<string, number>();
+  const spectatorsByIp = new Map<string, number>();
 
   io.use(async (socket, next) => {
     const auth = socket.handshake.auth as { sessionId?: unknown; gameToken?: unknown };
@@ -60,6 +61,7 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustPr
       where: { sessionId: auth.sessionId, tokenHash },
       select: {
         actorId: true,
+        role: true,
         credentialExpiresAt: true,
         status: true,
         session: { select: { status: true } },
@@ -77,15 +79,21 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustPr
     }
 
     const ip = resolveSocketClientIp(socket.handshake.address, socket.handshake.headers['x-forwarded-for'], trustProxy);
+    if (membership.role === 'SPECTATOR' && (spectatorsByIp.get(ip) ?? 0) >= 10) {
+      next(new Error('ROOM_SPECTATOR_LIMIT'));
+      return;
+    }
     const current = connectionsByIp.get(ip) ?? 0;
     if (current >= limitsValue.maxConnectionsPerIp) {
       next(new Error('ROOM_CONNECTION_LIMIT'));
       return;
     }
     connectionsByIp.set(ip, current + 1);
+    if (membership.role === 'SPECTATOR') spectatorsByIp.set(ip, (spectatorsByIp.get(ip) ?? 0) + 1);
 
     socket.data.roomSessionId = auth.sessionId;
     socket.data.roomActorId = membership.actorId;
+    socket.data.roomRole = membership.role;
     socket.data.roomTokenHash = tokenHash;
     socket.data.roomIp = ip;
     next();
@@ -148,6 +156,10 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustPr
       }
       try {
         let state: unknown = runtime.stateFor(sessionId, actorId, socket);
+        if (!state && runtime.isReadOnlyWatcherSocket(sessionId, actorId, socket)) {
+          const view = await getRoomState(prisma, sessionId, tokenHash);
+          state = runtime.readOnlyStateFor(sessionId, actorId, socket, view);
+        }
         if (!state && runtime.isPostmatchSocket(sessionId, actorId, socket)) {
           state = await getRoomState(prisma, sessionId, tokenHash);
           if (!runtime.isPostmatchSocket(sessionId, actorId, socket)) {
@@ -170,6 +182,11 @@ export function attachRoomSockets(io: Server, { prisma, runtime, limits, trustPr
         const remaining = (connectionsByIp.get(ip) ?? 1) - 1;
         if (remaining <= 0) connectionsByIp.delete(ip);
         else connectionsByIp.set(ip, remaining);
+        if (socket.data.roomRole === 'SPECTATOR') {
+          const spectatorRemaining = (spectatorsByIp.get(ip) ?? 1) - 1;
+          if (spectatorRemaining <= 0) spectatorsByIp.delete(ip);
+          else spectatorsByIp.set(ip, spectatorRemaining);
+        }
       }
       runtime.detach(socket);
     });

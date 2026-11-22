@@ -330,7 +330,7 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
     expect(revoked.status).toBe(401);
   });
 
-  it('lets a non-host leave and frees capacity; host leave cancels the room', async () => {
+  it('lets a non-host leave and frees capacity; host departure preserves a multi-player lobby', async () => {
     const host = await createRoom();
     const guest = await joinRoom(host.roomCode, 'Leaver');
     const leaving = await post(`/api/v1/rooms/${host.sessionId}/leave`, {}, guest.gameToken);
@@ -341,16 +341,16 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
     const surviving = await joinRoom(host.roomCode, 'Survivor');
     const hostLeave = await post(`/api/v1/rooms/${host.sessionId}/leave`, {}, host.gameToken);
     expect(hostLeave.status).toBe(200);
-    expect(((await hostLeave.json()) as { roomStatus: string }).roomStatus).toBe('CANCELLED');
+    expect(((await hostLeave.json()) as { roomStatus: string }).roomStatus).toBe('LOBBY');
 
-    const cancelled = await get(`/api/v1/rooms/${host.sessionId}`, surviving.gameToken);
-    expect(cancelled.status).toBe(200);
-    expect(((await cancelled.json()) as RoomState).status).toBe('CANCELLED');
+    const remaining = await get(`/api/v1/rooms/${host.sessionId}`, surviving.gameToken);
+    expect(remaining.status).toBe(200);
+    expect(((await remaining.json()) as RoomState).status).toBe('LOBBY');
     expect((await get(`/api/v1/rooms/${host.sessionId}`, host.gameToken)).status).toBe(401);
 
     const results = await get(`/api/v1/rooms/${host.sessionId}/results`, surviving.gameToken);
     expect(results.status).toBe(200);
-    expect(((await results.json()) as { status: string }).status).toBe('CANCELLED');
+    expect(((await results.json()) as { status: string }).status).toBe('LOBBY');
   });
 
   it('lets the host end a room idempotently and keeps results readable', async () => {

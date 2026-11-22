@@ -38,6 +38,9 @@ describe.skipIf(!hasDb)('room finalizer batch', () => {
       eliminated: i % 2 === 0, maxStreak: i + 1, finalHp: i % 3 === 0 ? null : i,
       eliminationReason: i % 2 === 0 ? `reason-${i}` : null,
     }));
+    await prisma.gameResult.create({ data: { sessionId: host.sessionId, actorId: 'spectator',
+      nickname: 'Watcher', tokenHash: 'watch-token', credentialExpiresAt: initialExpiry,
+      role: 'SPECTATOR', status: 'ACTIVE' } });
     const finishedAt = new Date('2031-01-02T03:04:05Z');
     const credentialExpiresAt = new Date('2031-01-03T03:04:05Z');
     await createRoomFinalizer(prisma).finalize({ sessionId: host.sessionId,
@@ -53,6 +56,9 @@ describe.skipIf(!hasDb)('room finalizer batch', () => {
           finishedAt, credentialExpiresAt });
       }
     }
+    expect(results.find((result) => result.actorId === 'spectator')).toMatchObject({
+      status: 'FINALIZED', role: 'SPECTATOR', score: 0, eliminated: false, finishedAt, credentialExpiresAt,
+    });
     expect((await prisma.gameSession.findUniqueOrThrow({ where: { id: host.sessionId } })).status).toBe('FINISHED');
   });
 

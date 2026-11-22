@@ -22,6 +22,7 @@ import {
 } from './service';
 import type { RoomRuntime } from './runtime';
 import { createRematch, leaveFinishedRoom } from './postmatch';
+import { createSpectator } from './spectators';
 
 export interface RoomsRouterDeps {
   prisma: PrismaClient;
@@ -46,6 +47,15 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
       const body = createRoomSchema.parse(req.body);
       const result = await createRoom(prisma, body, env.gameTokenTtlDays);
       res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/spectate', sessionCreateRateLimit(env), async (req, res, next) => {
+    try {
+      const body = joinRoomSchema.parse(req.body);
+      res.status(201).json(await createSpectator(prisma, body, env.gameTokenTtlDays));
     } catch (err) {
       next(err);
     }
@@ -148,6 +158,8 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
           : await leaveRoom(prisma, id, tokenHash);
         if (result.roomStatus === 'FINISHED') {
           roomRuntime?.leavePostmatchActor(id, result.actorId);
+        } else if (result.roomStatus === 'LOBBY' && result.isHost) {
+          roomRuntime?.notifyLobbyLeave(id, result.actorId);
         } else if (result.isHost) {
           // Host leave cancels the room and revokes the departing host, while
           // retaining the room/receipts for the remaining authorized players.

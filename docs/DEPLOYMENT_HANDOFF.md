@@ -87,7 +87,7 @@ and does not treat a successful cold start as a failure.
 | `RATE_LIMIT_ANSWER_MAX` / `RATE_LIMIT_READ_MAX` | no | `600` / `1200` | Per-actor answer/read budgets. |
 | `LOG_LEVEL` | no | `info` | pino level. |
 | `TRUST_PROXY` | production | `0` | Set `1` only after confirming one trusted proxy hop. |
-| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `40` | Concurrent Socket.IO connections per IP. |
+| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `50` | Concurrent Socket.IO connections per IP. |
 | `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` | creator routes | — | Public anon/publishable key only; never service role. |
 | `TMDB_API_KEY` | catalog refresh | — | TMDB categories need it to become `SUPPORTED`. |
@@ -162,7 +162,7 @@ disposable/staging database first to confirm counts.
 | PVP_SPEED / STREAK / HP | 5 rounds × 15s, 3s reveal, 3s countdown |
 | PVP_SCORE_RACE | 5-minute match, 3s countdown, 500ms feedback |
 | Answers | One per player per question/round |
-| Socket connections / events | 40 per IP / 20 per socket per second (configurable) |
+| Socket connections / events | 50 per IP / 20 per socket per second (configurable) |
 | Socket message | 16 KiB |
 | Guest token TTL | 7 days (configurable) |
 | Terminal receipt retry window | 30 seconds, in-memory |
@@ -270,3 +270,19 @@ prints tokens and never calls a provider.
 - [x] Render runtime `c59aa55` and all four runners verified; see deployed verification.
 - [ ] All 11 categories populated with real, fresh content and verified.
 - [ ] Proxy topology and client IP behavior verified.
+
+
+### Spectator/disconnect extension
+
+Apply migration `20261122090000_spectators_disconnect_forfeit` before deploying
+this version; it adds PLAYER/SPECTATOR role and disconnectCount with safe defaults
+for existing memberships. Run `prisma generate` for local clients. No paid
+resources or provider requests are introduced. Spectator admission uses
+`POST /api/v1/rooms/spectate`, with a cap of 10 per room; defaults support 50 total
+connections/IP and 10 permanent spectators/IP. No spectator payload contains
+questions or answers. See SOCKET_CONTRACT.md for watcher clocks and warning events.
+
+Only the second RUNNING-player disconnect forfeits a match. First loss has no
+reconnect timeout; normal match deadlines/penalties continue. Lobby host transfer
+is immediate among connected players; finished-host transfer keeps its 30-second
+grace. Forfeited players remain read-only until the postmatch/rematch flow.

@@ -50,6 +50,7 @@ export interface ScoreRaceState {
     maxStreak: number;
     hp: number;
     eliminated: boolean;
+    forfeitReason?: string | null;
   };
   standings: StandingsEntry[];
   roundResult: null;
@@ -80,6 +81,8 @@ interface RacePlayer {
   lastAnswer: { choice: EngineChoice; correct: boolean; points: number } | null;
   receipts: Map<string, ScoreRaceAck>;
   deck: ItemDeck;
+  eliminated: boolean;
+  forfeitReason: string | null;
 }
 
 /**
@@ -142,6 +145,8 @@ export class ScoreRaceEngine {
         lastAnswer: null,
         receipts: new Map(),
         deck: new ItemDeck(input.items, input.random ?? Math.random),
+        eliminated: false,
+        forfeitReason: null,
       });
     }
   }
@@ -166,6 +171,28 @@ export class ScoreRaceEngine {
     return this.matchEndsAtValue;
   }
 
+  forfeitPlayer(actorId: string, reason = 'DISCONNECT_FORFEIT'): void {
+    const player = this.players.get(actorId);
+    if (!player) throw new EngineError(403, 'NOT_A_PLAYER', 'This participant is not in the room.');
+    if (player.forfeitReason) return;
+    player.eliminated = true;
+    player.forfeitReason = reason;
+    player.question = null;
+    player.feedbackUntil = null;
+    this.cachedStandings = null;
+    this.stateVersionValue += 1;
+  }
+
+  watchState(now: number) {
+    return { sessionId: this.sessionId, mode: this.mode, rulesVersion: this.rulesVersion,
+      status: this.phaseValue === 'FINISHED' ? 'FINISHED' as const : 'RUNNING' as const,
+      phase: this.phaseValue, serverNow: now, stateVersion: this.stateVersionValue,
+      roundNumber: 1, totalRounds: 0, roundClosesAt: null, matchEndsAt: this.matchEndsAtValue,
+      phaseEndsAt: this.phaseValue === 'COUNTDOWN' ? this.startsAtValue
+        : this.phaseValue === 'FINISHED' ? null : this.matchEndsAtValue,
+      standings: this.standings() };
+  }
+
   sweep(now: number): EngineEvent[] {
     const events: EngineEvent[] = [];
     if (this.phaseValue === 'FINISHED') return events;
@@ -173,6 +200,7 @@ export class ScoreRaceEngine {
       if (now < this.startsAtValue) return events;
       this.phaseValue = 'QUESTION';
       for (const player of this.players.values()) {
+        if (player.eliminated) continue;
         this.openQuestion(player, this.startsAtValue);
         events.push({
           type: 'QUESTION_OPENED',
@@ -190,6 +218,7 @@ export class ScoreRaceEngine {
       return events;
     }
     for (const player of this.players.values()) {
+      if (player.eliminated) continue;
       if (player.feedbackUntil !== null && now >= player.feedbackUntil) {
         this.openQuestion(player, player.feedbackUntil);
         events.push({
@@ -229,6 +258,7 @@ export class ScoreRaceEngine {
     // awards a second point even if the match/question has since advanced.
     const cached = this.receiptFor(input.actorId, input.questionId, input.requestId);
     if (cached) return cached;
+    if (player.eliminated) throw new EngineError(409, 'ELIMINATED', 'You have been eliminated.');
     const receiptKey = `${input.questionId}:${input.requestId}`;
     if (this.phaseValue !== 'QUESTION' || !player.question) {
       throw new EngineError(409, 'NOT_ACCEPTING_ANSWERS', 'The race is not accepting answers.');
@@ -320,7 +350,8 @@ export class ScoreRaceEngine {
         streak: 0,
         maxStreak: 0,
         hp: 100,
-        eliminated: false,
+        eliminated: player.eliminated,
+        forfeitReason: player.forfeitReason,
       },
       standings: this.standings(),
       roundResult: null,
@@ -347,7 +378,8 @@ export class ScoreRaceEngine {
         streak: 0,
         maxStreak: 0,
         hp: 100,
-        eliminated: false,
+        eliminated: player.eliminated,
+        forfeitReason: player.forfeitReason,
       };
     });
     return this.cachedStandings.map((entry) => ({ ...entry }));
@@ -366,10 +398,10 @@ export class ScoreRaceEngine {
       actorId: player.actorId,
       nickname: player.nickname,
       score: player.score,
-      eliminated: false,
+      eliminated: player.eliminated,
       maxStreak: 0,
       finalHp: null,
-      eliminationReason: null,
+      eliminationReason: player.forfeitReason,
     }));
   }
 

@@ -98,7 +98,7 @@ session creation, scoring, or catalog reads.
 | `RATE_LIMIT_ANSWER_MAX` | no | `600` | Answer submissions per window per IP. |
 | `LOG_LEVEL` | no | `info` | pino level. |
 | `TRUST_PROXY` | no | `0` | Trusted proxy hops (`1` only after confirming one trusted proxy hop). |
-| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `40` | Concurrent Socket.IO connections per IP. |
+| `SOCKET_MAX_CONNECTIONS_PER_IP` | no | `50` | Concurrent Socket.IO connections per IP. |
 | `SOCKET_MAX_EVENTS_PER_SECOND` | no | `20` | Answer/resync commands per socket per second. |
 | `BUILD_COMMIT` | no | — | Fallback deployed SHA for `GET /version` when `RENDER_GIT_COMMIT` is absent. |
 | `BUILD_TIME` | no | — | Optional ISO-8601 build timestamp exposed by `GET /version`. |
@@ -161,7 +161,7 @@ No profiles, answers, rounds, rankings or guest-account tables.
 | GET | `/rooms/:id` | room game token | Safe room state; same token reconnects as the same participant. |
 | GET | `/rooms/:id/results` | room game token | Safe room results/standings. |
 | POST | `/rooms/:id/start` | host game token | Host starts a lobby with ≥2 active players. |
-| POST | `/rooms/:id/leave` | room game token | Leave; host leave cancels the room and revokes host runtime authority. |
+| POST | `/rooms/:id/leave` | room game token | Leave; pregame host departure transfers ownership when another player remains; active host leave cancels. |
 | POST | `/rooms/:id/kick` | host game token | Remove a participant and revoke that credential. |
 | POST | `/rooms/:id/end` | host game token | End/cancel the room; idempotent, retains rows and host retained-read access. |
 | GET | `/playsets` | none | Published, public playset metadata, paginated (max page size 50). |
@@ -280,9 +280,10 @@ successful start do not alter the active snapshot.
 - The same game token reconnects as the same `actorId`; it never creates a second
   membership.
 - Leaving or being kicked revokes that participant's credential and runtime
-  socket authority immediately. A host leave cancels the room and revokes the
-  departing host; remaining participants keep read credentials and the terminal
-  receipt window. Host **end** cancels without revoking the host.
+  socket authority immediately. A pregame host departure transfers ownership to
+  the earliest-joined connected player when another player remains; a sole-player
+  lobby dissolves. Active host leave cancels the match and revokes that host.
+  Host **end** cancels without revoking the host.
 - Room state never includes the snapshot, token hashes or numeric comparison
   values.
 - Live rounds use Socket.IO (`/socket.io`) with handshake auth
@@ -308,8 +309,8 @@ successful start do not alter the active snapshot.
   (reveal, HP elimination, finalization or cancellation). Reusing the same
   `questionId`/`requestId` returns the original ack without changing state;
   new IDs remain rejected. Terminal sockets stay attached for the window and may
-  reconnect; after it they receive `room:closed` and are disconnected. Receipts
-  are process-local and are lost on restart.
+  reconnect. After receipt expiry the engine is released; lightweight finished-room
+  presence remains for 30 minutes. Receipts are process-local and lost on restart.
 
 ## Providers
 
@@ -491,3 +492,17 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 - `playsets.creatorId` is a nullable scalar with **no foreign key** (owner values
   are Supabase user ids stored as text); owner lookups are backed by the
   `playsets_creatorId_idx` index.
+
+## Read-only match viewers and connection policy
+
+Join with `POST /api/v1/rooms/spectate` (`code`, `nickname`). There are 10 spectator
+slots separate from 35 player slots. Viewers receive only standings, mode stats,
+connection status and phase deadlines; never questions or answers. They cannot
+answer or control the room.
+
+A player's first confirmed connection loss during RUNNING produces a warning,
+with no reconnect deadline. The second forfeits that match and returns the player
+to a read-only view on reconnect. Timers/normal penalties continue; no global
+pause or automatic timeout forgiveness is added. Rematches reset player counters.
+Multi-player pregame host succession is immediate; postmatch host absence still
+has a 30-second grace. Permanent spectators are never host candidates.

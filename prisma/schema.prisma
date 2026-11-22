@@ -59,6 +59,11 @@ enum GameResultStatus {
   ABANDONED
 }
 
+enum GameParticipantRole {
+  PLAYER
+  SPECTATOR
+}
+
 enum CategoryDomain {
   MOVIE_SERIES
   GAMING
@@ -182,11 +187,13 @@ model GameResult {
   tokenHash          String
   credentialExpiresAt DateTime
   status             GameResultStatus
+  role               GameParticipantRole @default(PLAYER)
   score              Int              @default(0)
   eliminated         Boolean          @default(false)
   maxStreak          Int              @default(0)
   finalHp            Int?
   eliminationReason  String?
+  disconnectCount    Int                  @default(0)
   finishedAt         DateTime?
   createdAt          DateTime         @default(now())
 
