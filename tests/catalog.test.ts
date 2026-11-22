@@ -87,7 +87,7 @@ describe('category definitions (pure)', () => {
     const twitch = CATEGORY_DEFINITIONS.find((entry) => entry.id === 'twitch-followers')!;
     expect(isProviderConfigured(tmdb, testEnv)).toBe(false);
     expect(isProviderConfigured(steamspy, testEnv)).toBe(true);
-    expect(isProviderConfigured(twitch, testEnv)).toBe(false);
+    expect(isProviderConfigured(twitch, testEnv)).toBe(true);
     expect(
       isProviderConfigured(twitch, {
         ...testEnv,

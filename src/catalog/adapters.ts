@@ -2,6 +2,7 @@ import youtubeCatalog from './data/youtube-channel-catalog.json';
 import albumCounts from './data/artist-album-counts.snapshot.json';
 import albumDates from './data/album-release-date.snapshot.json';
 import { buildMetrikaItems } from './metrika';
+import { buildDecapiItems } from './decapi';
 import { categoryDefinition } from './definitions';
 import { normalizeItemName } from '../playsets/validation';
 
@@ -36,7 +37,7 @@ export interface ProviderDataset {
 export type FetchLike = (
   url: string,
   init?: { signal?: AbortSignal; method?: string; headers?: Record<string, string>; body?: string },
-) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
+) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text?(): Promise<string> }>;
 
 export interface ProviderContext {
   fetch: FetchLike;
@@ -417,7 +418,10 @@ export async function buildProviderDataset(
     case 'youtube-subscribers': return buildYoutube(ctx);
     case 'music-album-count':
     case 'music-album-release-date': return buildMusicSnapshot(categoryId, ctx);
-    case 'twitch-followers':
+    case 'twitch-followers': {
+      const result = await buildDecapiItems(ctx);
+      return { ...datasetFor(categoryId, result.items), collectedAt: result.collectedAt };
+    }
     case 'music-monthly-listeners': {
       const result = await buildMetrikaItems(categoryId, ctx);
       return { ...datasetFor(categoryId, result.items), collectedAt: result.collectedAt };

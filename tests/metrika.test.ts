@@ -69,7 +69,7 @@ describe('Metrika refresh', () => {
     };
     const env = { providerKeys: { metrikaApiToken: 'secret-test-token' } } as Env;
     const result = await refreshCatalog({} as PrismaClient, env, {
-      categories: ['twitch-followers'], dryRun: true, maxItems: 12, now, fetchImpl: fetch,
+      categories: ['music-monthly-listeners'], dryRun: true, maxItems: 12, now, fetchImpl: fetch,
     });
     expect(calls).toBe(1);
     expect(bodyRead).toBe(false);

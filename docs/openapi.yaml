@@ -951,7 +951,7 @@ components:
           properties:
             key:
               type: string
-              enum: [TMDB, STEAMSPY, IGDB, MUSICBRAINZ, METRIKA, RAWG, YOUTUBE, TWITCH, SPOTIFY, NONE]
+              enum: [TMDB, STEAMSPY, IGDB, MUSICBRAINZ, METRIKA, DECAPI, RAWG, YOUTUBE, TWITCH, SPOTIFY, NONE]
             metric:
               type: string
             url:
@@ -975,7 +975,7 @@ components:
             lastRefreshedAt:
               type: [string, 'null']
               format: date-time
-              description: Source collection timestamp for dated snapshots and Metrika (oldest included observation); fetch time when the provider supplies no timestamp. Metrika content expires after 14 days.
+              description: Source collection timestamp for dated snapshots and Metrika, or a conservative fetch time for DecAPI. Twitch followers and monthly listeners expire after 14 days.
             lastRefreshStatus:
               $ref: '#/components/schemas/CatalogRefreshStatus'
         playable:

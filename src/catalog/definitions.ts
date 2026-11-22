@@ -8,7 +8,7 @@ import type { Env } from '../env';
  * refresh status/freshness lives in the `categories` table and is deliberately
  * not duplicated here.
  */
-export type CategoryAdapter = 'tmdb' | 'steamspy' | 'igdb' | 'youtube' | 'musicbrainz-snapshot' | 'metrika' | null;
+export type CategoryAdapter = 'tmdb' | 'steamspy' | 'igdb' | 'youtube' | 'musicbrainz-snapshot' | 'metrika' | 'decapi' | null;
 
 export type CategoryProviderKey =
   | 'TMDB'
@@ -17,6 +17,7 @@ export type CategoryProviderKey =
   | 'IGDB'
   | 'MUSICBRAINZ'
   | 'METRIKA'
+  | 'DECAPI'
   | 'YOUTUBE'
   | 'TWITCH'
   | 'SPOTIFY'
@@ -162,12 +163,12 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     valueKind: 'COUNT',
     metricName: 'Follower count',
     metricUnit: 'followers',
-    providerKey: 'METRIKA',
+    providerKey: 'DECAPI',
     providerMetric: 'Twitch followers',
-    providerUrl: 'https://metrika.run/',
-    provenanceLabel: 'Metrika Twitch followers',
+    providerUrl: 'https://docs.decapi.me/twitch',
+    provenanceLabel: 'DecAPI Twitch followers',
     playsetId: 'system-twitch-followers',
-    adapter: 'metrika',
+    adapter: 'decapi',
     sortOrder: 80,
   },
   {
@@ -233,6 +234,7 @@ export function isProviderConfigured(definition: CategoryDefinition, env: Env): 
       return Boolean(env.tmdbApiKey);
     case 'STEAMSPY':
     case 'MUSICBRAINZ':
+    case 'DECAPI':
       return true;
     case 'METRIKA':
       return Boolean(env.providerKeys.metrikaApiToken);

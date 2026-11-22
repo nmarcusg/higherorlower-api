@@ -1,4 +1,4 @@
-import { isPlaysetFresh, metrikaDefinitionForPlayset } from '../catalog/freshness';
+import { isPlaysetFresh, freshnessDefinitionForPlayset } from '../catalog/freshness';
 import { randomUUID } from 'node:crypto';
 import {
   Prisma,
@@ -145,7 +145,7 @@ export async function loadSessionContent(
   now = Date.now(),
 ): Promise<SessionContent | null> {
   const read = async (tx: Prisma.TransactionClient) => {
-    if (metrikaDefinitionForPlayset(playsetId)) {
+    if (freshnessDefinitionForPlayset(playsetId)) {
       await tx.$queryRaw`SELECT id FROM playsets WHERE id = ${playsetId} FOR UPDATE`;
       if (!(await isPlaysetFresh(tx, playsetId, now))) return null;
     }
@@ -178,7 +178,7 @@ export async function loadSessionContent(
       })),
     };
   };
-  return metrikaDefinitionForPlayset(playsetId) ? prisma.$transaction(read) : read(prisma);
+  return freshnessDefinitionForPlayset(playsetId) ? prisma.$transaction(read) : read(prisma);
 }
 
 // --- Owner-scoped creator authoring -------------------------------------------

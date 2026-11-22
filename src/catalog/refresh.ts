@@ -1,3 +1,5 @@
+import { DecapiError } from './decapi';
+import { ProviderIdentityError } from './provider-identities';
 import { MetrikaError } from './metrika';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
@@ -120,7 +122,7 @@ export function prepareItems(items: ProviderItem[], maxItems: number): PreparedI
 }
 
 function safeRefreshError(err: unknown): string {
-  if (err instanceof ProviderError || err instanceof MetrikaError || err instanceof RefreshValidationError) {
+  if (err instanceof ProviderError || err instanceof MetrikaError || err instanceof DecapiError || err instanceof ProviderIdentityError || err instanceof RefreshValidationError) {
     return err.message.slice(0, 500);
   }
   return 'Provider refresh failed.';
@@ -312,9 +314,11 @@ export async function refreshCatalog(
 
   const outcomes: RefreshOutcome[] = [];
   for (const id of ids) {
-    const categoryContext = options.maxItems === undefined && (id === 'twitch-followers' || id === 'music-monthly-listeners')
+    const categoryContext = options.maxItems === undefined && id === 'music-monthly-listeners'
       ? { ...context, maxItems: 20 }
-      : context;
+      : options.maxItems === undefined && id === 'twitch-followers'
+        ? { ...context, maxItems: 60 }
+        : context;
     outcomes.push(await refreshOne(prisma, env, id, options, categoryContext, now));
   }
   return outcomes;
