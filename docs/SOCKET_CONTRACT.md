@@ -228,7 +228,7 @@ alternative remains; pairs still require unequal values.
 - Server queue-processing time is authoritative for deadlines and scoring.
 - Socket.IO is configured with a 16 KiB max message size, ping timeouts and the
   same frontend-origin allowlist as Express.
-- Limits: 20 concurrent connections per IP and 20 answer/resync events per socket
+- Limits: 40 concurrent connections per IP and 20 answer/resync events per socket
   per second by default (`SOCKET_MAX_CONNECTIONS_PER_IP`,
   `SOCKET_MAX_EVENTS_PER_SECOND`). The multi-client runner is
   `npm run multiplayer:run`.

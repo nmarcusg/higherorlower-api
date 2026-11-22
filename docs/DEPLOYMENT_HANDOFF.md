@@ -157,12 +157,12 @@ disposable/staging database first to confirm counts.
 | --- | --- |
 | General HTTP body | 32 KiB |
 | Creator HTTP body | 128 KiB |
-| Room players | 2–8 |
+| Room players | 2–35 |
 | Lobby TTL | 30 minutes |
 | PVP_SPEED / STREAK / HP | 5 rounds × 15s, 3s reveal, 3s countdown |
 | PVP_SCORE_RACE | 5-minute match, 3s countdown, 500ms feedback |
 | Answers | One per player per question/round |
-| Socket connections / events | 20 per IP / 20 per socket per second (configurable) |
+| Socket connections / events | 40 per IP / 20 per socket per second (configurable) |
 | Socket message | 16 KiB |
 | Guest token TTL | 7 days (configurable) |
 | Terminal receipt retry window | 30 seconds, in-memory (terminal sockets retained) |

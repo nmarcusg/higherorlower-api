@@ -161,7 +161,7 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
     expect(room.state).toMatchObject({
       status: 'LOBBY',
       phase: 'LOBBY',
-      capacity: { minPlayers: 2, maxPlayers: 8, current: 1 },
+      capacity: { minPlayers: 2, maxPlayers: 35, current: 1 },
     });
     expect(room.state.you).toMatchObject({ nickname: 'Host', isHost: true });
     expect(room.state.players).toHaveLength(1);

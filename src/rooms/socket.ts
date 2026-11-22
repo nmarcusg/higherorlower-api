@@ -19,7 +19,7 @@ export interface RoomSocketDeps {
 }
 
 const DEFAULT_LIMITS: RoomSocketLimits = {
-  maxConnectionsPerIp: 20,
+  maxConnectionsPerIp: 40,
   maxEventsPerSecond: 20,
 };
 

@@ -271,7 +271,7 @@ and atomically freezes the current content revision; creator edits after a
 successful start do not alter the active snapshot.
 
 - Room codes use a 6-character unambiguous alphabet and are unique.
-- Lobby capacity is 2–8; the host counts as a player.
+- Lobby capacity is 2–35; the host counts as a player.
 - `start` requires the host and at least two active players. Join/start/leave/kick
   commands lock the session row, so concurrent joins cannot exceed capacity and
   concurrent starts cannot both win.

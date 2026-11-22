@@ -37,8 +37,8 @@ if (!MODES.includes(MODE)) {
   process.stderr.write(`[runner] ERROR: --mode must be one of ${MODES.join(', ')}.\n`);
   process.exit(2);
 }
-if (!Number.isInteger(PLAYERS) || PLAYERS < 2 || PLAYERS > 8) {
-  process.stderr.write('[runner] ERROR: --players must be an integer from 2 to 8.\n');
+if (!Number.isInteger(PLAYERS) || PLAYERS < 2 || PLAYERS > 35) {
+  process.stderr.write('[runner] ERROR: --players must be an integer from 2 to 35.\n');
   process.exit(2);
 }
 if (!Number.isFinite(EVENT_TIMEOUT_MS) || EVENT_TIMEOUT_MS <= 0) {

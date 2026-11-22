@@ -46,7 +46,7 @@ export interface RoomSettings {
 
 const BASE = {
   minPlayers: 2,
-  maxPlayers: 8,
+  maxPlayers: 35,
   lobbyTtlMs: LOBBY_TTL_MS,
   hostGraceMs: 60_000,
   countdownMs: 3_000,
