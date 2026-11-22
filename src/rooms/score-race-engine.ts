@@ -100,6 +100,7 @@ export class ScoreRaceEngine {
   private readonly feedbackDelayMs: number;
   private readonly questionIds: () => string;
   private readonly players = new Map<string, RacePlayer>();
+  private cachedStandings: StandingsEntry[] | null = null;
   private phaseValue: 'COUNTDOWN' | 'QUESTION' | 'FINISHED' = 'COUNTDOWN';
   private stateVersionValue = 1;
   private startsAtValue: number;
@@ -248,6 +249,7 @@ export class ScoreRaceEngine {
     const correct = input.choice === player.question.correctChoice;
     const points = correct ? 1 : 0;
     player.score += points;
+    if (points !== 0) this.cachedStandings = null;
     player.answeredCount += 1;
     player.feedbackUntil = input.receivedAt + this.feedbackDelayMs;
     player.lastAnswer = { choice: input.choice, correct, points };
@@ -326,12 +328,13 @@ export class ScoreRaceEngine {
   }
 
   standings(): StandingsEntry[] {
+    if (this.cachedStandings) return this.cachedStandings.map((entry) => ({ ...entry }));
     const sorted = [...this.players.values()].sort(
       (a, b) => b.score - a.score || a.actorId.localeCompare(b.actorId),
     );
     let lastScore: number | null = null;
     let rank = 0;
-    return sorted.map((player, index) => {
+    this.cachedStandings = sorted.map((player, index) => {
       if (lastScore === null || player.score !== lastScore) {
         rank = index + 1;
         lastScore = player.score;
@@ -347,6 +350,7 @@ export class ScoreRaceEngine {
         eliminated: false,
       };
     });
+    return this.cachedStandings.map((entry) => ({ ...entry }));
   }
 
   finalScores(): Array<{
@@ -375,6 +379,6 @@ export class ScoreRaceEngine {
   }
 
   removePlayer(actorId: string): void {
-    this.players.delete(actorId);
+    if (this.players.delete(actorId)) this.cachedStandings = null;
   }
 }

@@ -136,6 +136,7 @@ export class RoomRuntime {
   private readonly revokedActors = new Map<string, number>();
   private readonly lobbySockets = new Map<string, Map<string, RoomSocket>>();
   private readonly socketOwner = new WeakMap<RoomSocket, { sessionId: string; actorId: string }>();
+  private readonly standingsTimers = new Map<ActiveRoom, NodeJS.Timeout>();
   private timer: NodeJS.Timeout | null = null;
 
   constructor(deps: RoomRuntimeDeps) {
@@ -161,6 +162,7 @@ export class RoomRuntime {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    for (const room of this.standingsTimers.keys()) this.flushStandings(room);
   }
 
   hasRoom(sessionId: string): boolean {
@@ -484,6 +486,8 @@ export class RoomRuntime {
     }
     const room = this.rooms.get(sessionId);
     if (room && room.terminalAt === null) {
+      if (status === 'FINISHED') this.flushStandings(room);
+      else this.cancelStandings(room);
       // Keep the terminal room and sockets for the bounded receipt-retry window.
       // New submissions are rejected by `answer()`; receipts remain readable.
       room.terminalStatus = status;
@@ -577,7 +581,7 @@ export class RoomRuntime {
       if (room.engine.mode === 'PVP_SCORE_RACE') {
         const currentSocket = room.sockets.get(actorId);
         if (currentSocket) this.emitState(currentSocket, actorId, room, receivedAt);
-        this.broadcastStandings(room, receivedAt);
+        this.scheduleStandings(room);
       }
       return ack;
     });
@@ -664,6 +668,7 @@ export class RoomRuntime {
   private cleanupRetiredRoom(sessionId: string, room: ActiveRoom, now: number): void {
     if (room.terminalAt === null || now - room.terminalAt < this.retryWindowMs) return;
     if (this.rooms.get(sessionId) !== room) return;
+    this.cancelStandings(room);
     const status = room.terminalStatus ?? 'CANCELLED';
     for (const socket of room.sockets.values()) {
       socket.emit('room:closed', { sessionId, status });
@@ -713,6 +718,7 @@ export class RoomRuntime {
       return;
     }
     if (event.type === 'FINISHED') {
+      this.flushStandings(room);
       this.broadcastState(room, now, 'room:state');
       room.finalizing = true;
       await this.finalizeRoom(room, now);
@@ -775,6 +781,32 @@ export class RoomRuntime {
     for (const socket of room.sockets.values()) {
       socket.emit('standings:updated', { sessionId: room.sessionId, standings, serverNow: now });
     }
+  }
+
+  private scheduleStandings(room: ActiveRoom): void {
+    if (this.standingsTimers.has(room)) return;
+    const timer = setTimeout(() => {
+      // The queued callback sees all answers processed before it, and cannot
+      // publish after a synchronous close has cancelled the pending update.
+      void this.enqueue(room, async () => {
+        if (this.standingsTimers.get(room) !== timer) return;
+        this.flushStandings(room);
+      }).catch(() => undefined);
+    }, 100);
+    timer.unref();
+    this.standingsTimers.set(room, timer);
+  }
+
+  private cancelStandings(room: ActiveRoom): boolean {
+    const timer = this.standingsTimers.get(room);
+    if (!timer) return false;
+    clearTimeout(timer);
+    this.standingsTimers.delete(room);
+    return true;
+  }
+
+  private flushStandings(room: ActiveRoom): void {
+    if (this.cancelStandings(room)) this.broadcastStandings(room, this.now());
   }
 
   private broadcastState(
@@ -850,25 +882,29 @@ export function createRoomFinalizer(prisma: PrismaClient): RoomFinalizer {
             credentialExpiresAt: payload.credentialExpiresAt,
           },
         });
-        for (const standing of payload.standings) {
-          await tx.gameResult.updateMany({
-            where: {
-              sessionId: payload.sessionId,
-              actorId: standing.actorId,
-              status: 'ACTIVE',
-            },
-            data: {
-              status: 'FINALIZED',
-              score: standing.score,
-              eliminated: standing.eliminated,
-              maxStreak: standing.maxStreak ?? 0,
-              finalHp: standing.finalHp ?? null,
-              eliminationReason: standing.eliminationReason ?? null,
-              finishedAt: payload.finishedAt,
-              credentialExpiresAt: payload.credentialExpiresAt,
-            },
-          });
-        }
+        // The previous per-player updates finalized the first occurrence of an
+        // actor and ignored any later duplicates once its status changed.
+        const standings = [...new Map(
+          [...payload.standings].reverse().map((standing) => [standing.actorId, standing]),
+        ).values()];
+        if (standings.length === 0) return;
+        const { Prisma } = await import('@prisma/client');
+        const values = standings.map((standing) => Prisma.sql`(
+          ${standing.actorId}::text, ${standing.score}::integer,
+          ${standing.eliminated}::boolean, ${standing.maxStreak ?? 0}::integer,
+          ${standing.finalHp ?? null}::integer, ${standing.eliminationReason ?? null}::text
+        )`);
+        await tx.$executeRaw`
+          UPDATE "game_results" AS result
+          SET "status" = 'FINALIZED', "score" = standing.score,
+              "eliminated" = standing.eliminated, "maxStreak" = standing.max_streak,
+              "finalHp" = standing.final_hp, "eliminationReason" = standing.elimination_reason,
+              "finishedAt" = ${payload.finishedAt}, "credentialExpiresAt" = ${payload.credentialExpiresAt}
+          FROM (VALUES ${Prisma.join(values)}) AS standing
+            (actor_id, score, eliminated, max_streak, final_hp, elimination_reason)
+          WHERE result."sessionId" = ${payload.sessionId}
+            AND result."actorId" = standing.actor_id AND result."status" = 'ACTIVE'
+        `;
       });
     },
   };

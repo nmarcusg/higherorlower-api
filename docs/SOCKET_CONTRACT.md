@@ -232,3 +232,7 @@ alternative remains; pairs still require unequal values.
   per second by default (`SOCKET_MAX_CONNECTIONS_PER_IP`,
   `SOCKET_MAX_EVENTS_PER_SECOND`). The multi-client runner is
   `npm run multiplayer:run`.
+
+Score Race leaderboard updates are coalesced per room over a 100 ms window.
+Private answer feedback remains immediate; final standings flush before match-end
+events. Event names and payload shapes remain unchanged.

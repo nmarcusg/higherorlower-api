@@ -189,6 +189,22 @@ describe('PVP_SCORE_RACE', () => {
     expect(engine.stateFor('host', 300).you.score).toBe(1);
   });
 
+  it('keeps standings current and isolates returned snapshots', () => {
+    const engine = race();
+    engine.sweep(0);
+    const first = engine.stateFor('host', 0);
+    first.standings[0].score = 999;
+    first.standings.pop();
+    expect(engine.standings()).toHaveLength(2);
+    expect(engine.standings().every((entry) => entry.score === 0)).toBe(true);
+
+    engine.answer({ actorId: 'host', questionId: first.question!.id,
+      choice: correctFor(first.question!), requestId: 'score', receivedAt: 100 });
+    expect(engine.standings()[0]).toMatchObject({ actorId: 'host', score: 1, rank: 1 });
+    engine.removePlayer('host');
+    expect(engine.standings()).toEqual([expect.objectContaining({ actorId: 'guest', score: 0, rank: 1 })]);
+  });
+
   it('finishes at the fixed match deadline and saves scores', () => {
     const engine = race();
     engine.sweep(0);
