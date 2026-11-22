@@ -106,8 +106,9 @@ session creation, scoring, or catalog reads.
 | `SUPABASE_ANON_KEY` | creator routes | — | Supabase public anon/publishable key. Never the service role key. |
 | `TMDB_API_KEY` | live import only | — | Required by `npm run import:providers` and for TMDB categories to report `SUPPORTED`. |
 | `YOUTUBE_API_KEY` | YouTube refresh | — | YouTube Data API subscriber counts. |
+| `METRIKA_API_TOKEN` | monthly-listener refresh | — | Metrika token for bounded Spotify batches; required timestamps are provider-supplied. |
 | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | IGDB refresh | — | Twitch application credentials for IGDB game release dates. |
-| `MONTHLY_LISTENERS_SNAPSHOT_PATH` | monthly-listener refresh | — | Path to a reviewed local Spotify monthly-listener snapshot; see [instructions](docs/monthly-listeners-snapshot.md). |
+| `MONTHLY_LISTENERS_SNAPSHOT_PATH` | monthly-listener fallback | — | Reviewed local Spotify snapshot used only when `METRIKA_API_TOKEN` is unset; see [instructions](docs/monthly-listeners-snapshot.md). |
 | `RAWG_API_KEY`, `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Parsed legacy settings; current catalog adapters do not use them. |
 
 Environment is validated with Zod at startup; errors are redacted and never echo
@@ -233,10 +234,11 @@ Twitch followers, and music album count/monthly listeners/release date.
 Definitions live in `src/catalog/definitions.ts`; refresh freshness/status lives
 in the `categories` table. All 11 IDs have an adapter wired in source; this does
 not establish that all 11 have playable real data in a particular environment.
-They use TMDB, SteamSpy, IGDB, YouTube, local MusicBrainz and reviewed Spotify snapshots, and DecAPI.
+They use TMDB, SteamSpy, IGDB, YouTube, local MusicBrainz, Metrika for Spotify monthly listeners (with an explicitly configured reviewed-snapshot fallback), and DecAPI.
 
-Refresh defaults to up to 100 items per category, including monthly listeners,
-and 60 for DecAPI Twitch followers. DecAPI is capped at 60 requests per refresh. TMDB
+Refresh defaults to up to 100 items per category. Metrika monthly-listener refreshes batch at most 10 approved Spotify identities per request and require a provider collection timestamp; a configured `MONTHLY_LISTENERS_SNAPSHOT_PATH` is used only when `METRIKA_API_TOKEN` is unset. Twitch uses 50 items per refresh. DecAPI uses the first 50 owner-approved
+identities, a dated seed from TwitchMetrics' November 2026 most-followed
+leaderboard; see [the roster notes](src/catalog/data/README.md). TMDB
 popular-movie pagination is bounded and backfills invalid or duplicate results.
 SteamSpy game ratings use eligible titles with at least 50 reviews from its
 activity pool, rather than selecting only the highest ratings. The hosted catalog currently has seven real 100-item categories, two degraded
@@ -258,7 +260,7 @@ time. DecAPI supplies no collection timestamp, so Twitch uses request start minu
 and room starts; existing session snapshots remain frozen. Catalog reads never
 call a provider, and public previews never include numeric values.
 
-The local replacement reads reviewed Spotify monthly listeners from `MONTHLY_LISTENERS_SNAPSHOT_PATH` with zero API calls; no reviewed file has been provided and Spotify's public UI was unreachable. See the [snapshot instructions](docs/monthly-listeners-snapshot.md). DecAPI is a public follower-count source with at most 60 requests per refresh and no token; direct connectivity timed out on 2026-11-22, so live results remain unverified. Neither replacement requires a Metrika token in the new runtime. Verify `/version` matches this checkout before hosted acceptance; the previous fully accepted baseline was `a5008a9`.
+Metrika is called only during catalog refresh, uses sequential batches of at most 10 approved Spotify identities with 650 ms between requests, and requires fresh provider `collected_at` timestamps. Failures preserve the existing playset and last successful refresh time. When `METRIKA_API_TOKEN` is unset, an explicitly configured `MONTHLY_LISTENERS_SNAPSHOT_PATH` remains available as a reviewed local fallback; snapshot provenance and observation dates are retained. See the [snapshot instructions](docs/monthly-listeners-snapshot.md). DecAPI is a public follower-count source with at most 50 requests per refresh and no token; direct connectivity timed out on 2026-11-22, so live results remain unverified. Verify `/version` matches this checkout before hosted acceptance; the previous fully accepted baseline was `a5008a9`.
 
 Catalog refresh stores items in the database, and each game uses its frozen session snapshot. Gameplay makes zero external provider calls, including with five concurrent players.
 
@@ -500,9 +502,9 @@ slots separate from 35 player slots. Viewers receive only standings, mode stats,
 connection status and phase deadlines; never questions or answers. They cannot
 answer or control the room.
 
-A player's first confirmed connection loss during RUNNING produces a warning,
-with no reconnect deadline. The second forfeits that match and returns the player
-to a read-only view on reconnect. Timers/normal penalties continue; no global
+A player's first and second confirmed connection losses during RUNNING produce
+warnings and allow the player to reconnect and continue. The third forfeits that
+match and returns the player to a read-only view on reconnect. Timers/normal penalties continue; no global
 pause or automatic timeout forgiveness is added. Rematches reset player counters.
 Multi-player pregame host succession is immediate; postmatch host absence still
 has a 30-second grace. Permanent spectators are never host candidates.

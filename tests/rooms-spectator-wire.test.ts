@@ -91,7 +91,7 @@ describe.skipIf(!hasDb)('spectator wire and disconnect integration', () => {
     } finally { player.disconnect(); watcher.disconnect(); await post(`/api/v1/rooms/${host.sessionId}/end`, {}, host.gameToken); }
   }, 15_000);
 
-  it('records first disconnect as a warning, then forfeits after the second and reconnects read-only', async () => {
+  it('allows two disconnects, then forfeits on the third and reconnects read-only', async () => {
     timeShift = 0;
     const { host, guest, spectator } = await room('PVP_SCORE_RACE', 60_000);
     const start = await post(`/api/v1/rooms/${host.sessionId}/start`, {}, host.gameToken); expect(start.status).toBe(200);
@@ -107,24 +107,36 @@ describe.skipIf(!hasDb)('spectator wire and disconnect integration', () => {
       returned = connect(url, host);
       const warning = waitEvent<{disconnectCount:number;remaining:number}>(returned, 'room:disconnect:warning');
       const reattached = await waitEvent<any>(returned, 'room:attached');
-      expect(await warning).toMatchObject({ disconnectCount: 1, remaining: 1 });
+      expect(await warning).toMatchObject({ disconnectCount: 1, remaining: 2 });
       expect(reattached.state.you.actorId).toBe(host.state.you.actorId);
       const accepted = await emitAck<{ok:boolean;error?:{code:string}}>(returned, 'room:answer', { questionId: reattached.state.question.id, choice: 'HIGHER', requestId: 'after-first-reconnect' });
       expect(accepted.ok).toBe(true);
       returned.disconnect(); await new Promise((resolve) => setTimeout(resolve, 100));
       row = await prisma.gameResult.findFirstOrThrow({ where: { sessionId: host.sessionId, actorId: host.state.you.actorId } });
       expect(row.disconnectCount).toBe(2);
+      // Advance past the first answer's feedback so the next reconnect can
+      // submit a fresh question instead of duplicating an accepted answer.
+      timeShift += 1_000; await roomRuntime.sweepOnce();
+      returned = connect(url, host);
+      const secondReconnectWarning = waitEvent<{disconnectCount:number;remaining:number}>(returned, 'room:disconnect:warning');
+      const secondReconnect = await waitEvent<any>(returned, 'room:attached');
+      expect(await secondReconnectWarning).toMatchObject({ disconnectCount: 2, remaining: 1 });
+      const secondAnswer = await emitAck<{ok:boolean;error?:{code:string}}>(returned, 'room:answer', { questionId: secondReconnect.state.question.id, choice: 'HIGHER', requestId: 'after-second-reconnect' });
+      expect(secondAnswer.ok).toBe(true);
+      returned.disconnect(); await new Promise((resolve) => setTimeout(resolve, 100));
+      row = await prisma.gameResult.findFirstOrThrow({ where: { sessionId: host.sessionId, actorId: host.state.you.actorId } });
+      expect(row.disconnectCount).toBe(3);
       expect(row.eliminationReason).toBe('DISCONNECT_FORFEIT');
       returned = connect(url, host);
       const forfeitedWarning = waitEvent<{disconnectCount:number;forfeited?:boolean}>(returned, 'room:disconnect:warning');
       await waitEvent(returned, 'room:attached');
-      expect(await forfeitedWarning).toMatchObject({ disconnectCount: 2, forfeited: true });
+      expect(await forfeitedWarning).toMatchObject({ disconnectCount: 3, forfeited: true });
       const denied = await emitAck<{ok:boolean;error:{code:string}}>(returned, 'room:answer', { questionId: 'forfeit-attempt', choice: 'HIGHER', requestId: 'forfeit-answer' });
       expect(denied.ok).toBe(false);
       expect(denied.error.code).toBe('FORBIDDEN');
       const watch = await emitAck<{ok:boolean;state:any}>(returned, 'room:resync', {});
       expect(watch.ok).toBe(true); assertSafe(watch.state);
-      expect(watch.state.players.find((x:any) => x.actorId === host.state.you.actorId)).toMatchObject({ eliminated: true, forfeited: true, disconnectCount: 2 });
+      expect(watch.state.players.find((x:any) => x.actorId === host.state.you.actorId)).toMatchObject({ eliminated: true, forfeited: true, disconnectCount: 3 });
     } finally { returned?.disconnect(); playerSocket.disconnect(); guestSocket.disconnect(); watchSocket.disconnect(); await post(`/api/v1/rooms/${host.sessionId}/end`, {}, guest.gameToken); timeShift = 0; }
   }, 20_000);
 

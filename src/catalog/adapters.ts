@@ -1,6 +1,7 @@
 import youtubeCatalog from './data/youtube-channel-catalog.json';
 import albumCounts from './data/artist-album-counts.snapshot.json';
 import albumDates from './data/album-release-date.snapshot.json';
+import { buildMetrikaItems } from './metrika';
 import { buildMonthlyListenersSnapshotItems } from './monthly-listeners-snapshot';
 import { buildDecapiItems } from './decapi';
 import { categoryDefinition } from './definitions';
@@ -48,6 +49,7 @@ export interface ProviderContext {
   twitchClientId?: string;
   twitchClientSecret?: string;
   monthlyListenersSnapshotPath?: string;
+  metrikaApiToken?: string;
   now?: number;
   /** Per-refresh cache so multiple categories can share one provider response. */
   cache: Map<string, Promise<unknown>>;
@@ -423,7 +425,15 @@ export async function buildProviderDataset(
       return { ...datasetFor(categoryId, result.items), collectedAt: result.collectedAt };
     }
     case 'music-monthly-listeners': {
-      const result = await buildMonthlyListenersSnapshotItems({ snapshotPath: ctx.monthlyListenersSnapshotPath, now: ctx.now, maxItems: ctx.maxItems });
+      if (!ctx.metrikaApiToken && ctx.monthlyListenersSnapshotPath) {
+        const snapshot = await buildMonthlyListenersSnapshotItems({
+          snapshotPath: ctx.monthlyListenersSnapshotPath,
+          now: ctx.now,
+          maxItems: ctx.maxItems,
+        });
+        return { ...datasetFor(categoryId, snapshot.items), collectedAt: snapshot.collectedAt };
+      }
+      const result = await buildMetrikaItems({ fetch: ctx.fetch, timeoutMs: ctx.timeoutMs, maxItems: ctx.maxItems, metrikaApiToken: ctx.metrikaApiToken, now: ctx.now });
       return { ...datasetFor(categoryId, result.items), collectedAt: result.collectedAt };
     }
     default:

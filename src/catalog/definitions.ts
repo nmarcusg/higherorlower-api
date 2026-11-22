@@ -8,7 +8,7 @@ import type { Env } from '../env';
  * refresh status/freshness lives in the `categories` table and is deliberately
  * not duplicated here.
  */
-export type CategoryAdapter = 'tmdb' | 'steamspy' | 'igdb' | 'youtube' | 'musicbrainz-snapshot' | 'reviewed-snapshot' | 'decapi' | null;
+export type CategoryAdapter = 'tmdb' | 'steamspy' | 'igdb' | 'youtube' | 'musicbrainz-snapshot' | 'reviewed-snapshot' | 'decapi' | 'metrika' | null;
 
 export type CategoryProviderKey =
   | 'TMDB'
@@ -17,6 +17,7 @@ export type CategoryProviderKey =
   | 'IGDB'
   | 'MUSICBRAINZ'
   | 'DECAPI'
+  | 'METRIKA'
   | 'YOUTUBE'
   | 'TWITCH'
   | 'SPOTIFY'
@@ -194,12 +195,12 @@ export const CATEGORY_DEFINITIONS: readonly CategoryDefinition[] = Object.freeze
     valueKind: 'COUNT',
     metricName: 'Monthly listeners',
     metricUnit: 'listeners',
-    providerKey: 'SPOTIFY',
-    providerMetric: 'Spotify monthly listeners (reviewed observation)',
-    providerUrl: 'https://open.spotify.com/',
-    provenanceLabel: 'Reviewed Spotify artist-profile snapshot',
+    providerKey: 'METRIKA',
+    providerMetric: 'Spotify monthly listeners',
+    providerUrl: 'https://metrika.run/',
+    provenanceLabel: 'Metrika Spotify monthly listeners',
     playsetId: 'system-music-monthly-listeners',
-    adapter: 'reviewed-snapshot',
+    adapter: 'metrika',
     sortOrder: 100,
   },
   {
@@ -229,6 +230,7 @@ export function categoryDefinition(id: string): CategoryDefinition | undefined {
 /** Whether the provider can be called with this environment, independently of adapter support. */
 export function isProviderConfigured(definition: CategoryDefinition, env: Env): boolean {
   if (definition.adapter === 'reviewed-snapshot') return Boolean(env.monthlyListenersSnapshotPath);
+  if (definition.adapter === 'metrika') return Boolean(env.providerKeys.metrikaApiToken || env.monthlyListenersSnapshotPath);
   switch (definition.providerKey) {
     case 'TMDB':
       return Boolean(env.tmdbApiKey);
@@ -236,6 +238,8 @@ export function isProviderConfigured(definition: CategoryDefinition, env: Env): 
     case 'MUSICBRAINZ':
     case 'DECAPI':
       return true;
+    case 'METRIKA':
+      return Boolean(env.providerKeys.metrikaApiToken);
     case 'IGDB':
       return Boolean(env.providerKeys.twitchClientId && env.providerKeys.twitchClientSecret);
     case 'RAWG':

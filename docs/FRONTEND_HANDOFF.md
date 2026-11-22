@@ -18,7 +18,7 @@ Chosen browser origins: `https://higher-lower-deluxe.vercel.app`, `http://localh
 - Multiplayer rules versions are `pvp-speed-1.1.0`, `pvp-score-race-1.1.0`, `pvp-speed-streak-1.1.0`, and `pvp-speed-hp-1.1.0`. HP rules: start/max 100 HP; correct +10 capped at 100; wrong/timeout −25; zero eliminates.
 - Shared-round modes withhold correctness until reveal; score race returns private correctness/points/score immediately. Single process only; restart cancels active matches, and terminal receipts last 30 seconds in memory.
 
-Local refresh defaults to up to 100 items per category, except 60 for Twitch; actual counts depend on eligible results. TMDB uses bounded popular-movie pagination, and SteamSpy rating selection uses eligible titles from its activity pool rather than only the highest ratings. Multiplayer uses shuffled decks, avoiding immediate reuse while eligible alternatives remain.
+Local refresh defaults to up to 100 items per category, except 50 for Twitch; actual counts depend on eligible results. The Twitch roster's first 50 identities are a dated, manually reviewed seed from TwitchMetrics' November 2026 most-followed leaderboard, not a claim of a live or continuously current global top 50. TMDB uses bounded popular-movie pagination, and SteamSpy rating selection uses eligible titles from its activity pool rather than only the highest ratings. Multiplayer uses shuffled decks, avoiding immediate reuse while eligible alternatives remain.
 
 ## Categories
 
@@ -35,10 +35,10 @@ Hosted catalog status at verification:
 | youtube-subscribers | YouTube Data API public counts | SUPPORTED, 100 real items |
 | music-album-count | Dated MusicBrainz snapshot, 14 October | SUPPORTED, 100 real items |
 | music-album-release-date | Dated MusicBrainz snapshot, 15 October | SUPPORTED, 100 real items |
-| music-monthly-listeners | Reviewed local Spotify snapshot (local replacement) | UNAVAILABLE; no reviewed snapshot |
+| music-monthly-listeners | Metrika Spotify monthly listeners (local source restoration; reviewed snapshot fallback) | Hosted runtime unavailable; local API results not live-verified |
 | twitch-followers | DecAPI with approved Twitch roster (source change in local code only) | UNAVAILABLE; live verification pending |
 
-Music snapshot dates are retained; importing them does not make the source newly collected. The monthly-listener replacement reads an operator-reviewed file from `MONTHLY_LISTENERS_SNAPSHOT_PATH`, defaults to 100 items and makes zero API calls. No reviewed file has been provided, and Spotify's public UI was unreachable. See [snapshot instructions](monthly-listeners-snapshot.md). The DecAPI Twitch replacement uses at most 60 sequential public requests, no token and no retries. Connectivity timed out on 22 November, so it remains unverified. Neither replacement requires a Metrika token in this runtime.
+Metrika monthly-listener imports batch at most 10 approved identities per request, wait 650 ms between requests, require fresh provider collection timestamps, and preserve existing data on failure. A reviewed file at `MONTHLY_LISTENERS_SNAPSHOT_PATH` is used only when `METRIKA_API_TOKEN` is unset; its source label and dates remain intact. See [snapshot instructions](monthly-listeners-snapshot.md). The DecAPI Twitch replacement uses at most 50 sequential public requests, matching a dated reviewed seed from TwitchMetrics' November 2026 most-followed leaderboard. It uses no token and makes no retries. Connectivity timed out on 22 November, so it remains unverified.
 
 Both metrics have a 14-day freshness limit. DecAPI supplies no collection timestamp, so Twitch records request start minus 240 seconds for its two cache layers. Stale or missing data prevents new solo sessions, room creation and room starts; existing frozen games remain intact. Refresh stores items in the database and each game uses its session snapshot: gameplay makes zero external provider calls, including with five concurrent players.
 

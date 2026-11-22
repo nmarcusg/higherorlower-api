@@ -333,7 +333,7 @@ export class RoomRuntime {
     if (view.you.role === 'SPECTATOR' || forfeited) {
       await this.attachSpectator(sessionId, actorId, socket, view);
       const count = view.players.find((player) => player.actorId === actorId)?.disconnectCount ?? 0;
-      if (count >= 2) socket.emit('room:disconnect:warning', { disconnectCount: count, remaining: 0, forfeited: true });
+      if (count >= 3) socket.emit('room:disconnect:warning', { disconnectCount: count, remaining: 0, forfeited: true });
       return;
     }
 
@@ -467,7 +467,7 @@ export class RoomRuntime {
     const persistedDisconnectCount = currentView.players.find((p) => p.actorId === actorId)?.disconnectCount ?? 0;
     const disconnectCount = Math.max(room.disconnectCounts.get(actorId) ?? 0, persistedDisconnectCount);
     room.disconnectCounts.set(actorId, disconnectCount);
-    if (disconnectCount > 0) socket.emit('room:disconnect:warning', { disconnectCount, remaining: Math.max(0, 2 - disconnectCount), reconnected: true });
+    if (disconnectCount > 0) socket.emit('room:disconnect:warning', { disconnectCount, remaining: Math.max(0, 3 - disconnectCount), reconnected: true });
     this.broadcastWatch(room, this.now());
     socket.emit('room:attached', {
       sessionId,
@@ -574,8 +574,8 @@ export class RoomRuntime {
       const standing = live.get(p.actorId);
       return { actorId: p.actorId, nickname: p.nickname, score: standing?.score ?? p.score, eliminated: standing?.eliminated ?? p.eliminated,
       status: p.status, role: p.role,
-      connected: p.role === 'SPECTATOR' ? room.spectators.has(p.actorId) : room.sockets.has(p.actorId) || ((room.disconnectCounts.get(p.actorId) ?? 0) >= 2 && room.spectators.has(p.actorId)),
-      forfeited: (room.disconnectCounts.get(p.actorId) ?? 0) >= 2,
+      connected: p.role === 'SPECTATOR' ? room.spectators.has(p.actorId) : room.sockets.has(p.actorId) || ((room.disconnectCounts.get(p.actorId) ?? 0) >= 3 && room.spectators.has(p.actorId)),
+      forfeited: (room.disconnectCounts.get(p.actorId) ?? 0) >= 3,
       disconnectCount: room.disconnectCounts.get(p.actorId) ?? p.disconnectCount,
       maxStreak: standing?.maxStreak ?? p.maxStreak, finalHp: standing?.hp ?? p.finalHp,
       };
@@ -599,8 +599,8 @@ export class RoomRuntime {
       })), you: { ...view.you }, players: view.players.map((p) => ({
         actorId: p.actorId, nickname: p.nickname, score: p.score, eliminated: p.eliminated,
         status: p.status, role: p.role, disconnectCount: disconnectCounts?.get(p.actorId) ?? p.disconnectCount,
-        connected: p.role === 'SPECTATOR' ? (watcherSockets?.has(p.actorId) ?? lobbyWatchers?.has(p.actorId) ?? false) : (playerSockets?.has(p.actorId) ?? lobbyPlayers?.has(p.actorId) ?? false) || ((disconnectCounts?.get(p.actorId) ?? p.disconnectCount) >= 2 && (watcherSockets?.has(p.actorId) ?? false)),
-        forfeited: (disconnectCounts?.get(p.actorId) ?? p.disconnectCount) >= 2,
+        connected: p.role === 'SPECTATOR' ? (watcherSockets?.has(p.actorId) ?? lobbyWatchers?.has(p.actorId) ?? false) : (playerSockets?.has(p.actorId) ?? lobbyPlayers?.has(p.actorId) ?? false) || ((disconnectCounts?.get(p.actorId) ?? p.disconnectCount) >= 3 && (watcherSockets?.has(p.actorId) ?? false)),
+        forfeited: (disconnectCounts?.get(p.actorId) ?? p.disconnectCount) >= 3,
         maxStreak: p.maxStreak, finalHp: p.finalHp,
       })) };
   }
@@ -688,11 +688,11 @@ export class RoomRuntime {
           const count = await recordDisconnect(this.prisma, owner.sessionId, owner.actorId, this.now());
           if (count !== null) {
             (room as ActiveRoom).disconnectCounts.set(owner.actorId, count);
-            const warning = { sessionId: owner.sessionId, actorId: owner.actorId, disconnectCount: count, remaining: Math.max(0, 2 - count), serverNow: this.now() };
+            const warning = { sessionId: owner.sessionId, actorId: owner.actorId, disconnectCount: count, remaining: Math.max(0, 3 - count), serverNow: this.now() };
             for (const playerSocket of (room as ActiveRoom).sockets.values()) playerSocket.emit('room:disconnect:warning', warning);
             (room as ActiveRoom).sockets.get(owner.actorId)?.emit('room:disconnect:warning', { ...warning, reconnected: true });
             this.broadcastWatch(room as ActiveRoom, this.now());
-            if (count >= 2) await this.forfeitDisconnected(room as ActiveRoom, owner.actorId, this.now());
+            if (count >= 3) await this.forfeitDisconnected(room as ActiveRoom, owner.actorId, this.now());
           }
         }).catch((err) => this.onFinalizeError?.(err));
       }
@@ -727,7 +727,7 @@ export class RoomRuntime {
       room.sockets.delete(actorId);
       room.spectators.set(actorId, lateSocket);
       this.socketOwner.set(lateSocket, { sessionId: room.sessionId, actorId, role: 'SPECTATOR' });
-      lateSocket.emit('room:disconnect:warning', { disconnectCount: room.disconnectCounts.get(actorId) ?? 2, remaining: 0, forfeited: true });
+      lateSocket.emit('room:disconnect:warning', { disconnectCount: room.disconnectCounts.get(actorId) ?? 3, remaining: 0, forfeited: true });
       lateSocket.emit('room:state', this.spectatorEngineState(room, now));
     }
     const payload = { sessionId: room.sessionId, actorId, reason: 'DISCONNECT_FORFEIT', serverNow: now };
@@ -991,7 +991,7 @@ export class RoomRuntime {
         return { ...room.engine.watchState(now), readOnly: true, you: { actorId, nickname: '' }, players: room.engine.standings().map((p) => ({
           actorId: p.actorId, nickname: p.nickname, score: p.score, eliminated: p.eliminated,
           status: 'ACTIVE', role: 'PLAYER', disconnectCount: room.disconnectCounts.get(p.actorId) ?? 0,
-          connected: room.sockets.has(p.actorId) || ((room.disconnectCounts.get(p.actorId) ?? 0) >= 2 && room.spectators.has(p.actorId)), forfeited: (room.disconnectCounts.get(p.actorId) ?? 0) >= 2,
+          connected: room.sockets.has(p.actorId) || ((room.disconnectCounts.get(p.actorId) ?? 0) >= 3 && room.spectators.has(p.actorId)), forfeited: (room.disconnectCounts.get(p.actorId) ?? 0) >= 3,
         })) };
       }
       throw new EngineError(403, 'NOT_ATTACHED', 'This socket is no longer attached.');
@@ -1328,7 +1328,7 @@ export class RoomRuntime {
       you: null, players: standings.map((p) => ({
       actorId: p.actorId, nickname: p.nickname, score: p.score, eliminated: p.eliminated,
       status: 'ACTIVE', role: 'PLAYER', disconnectCount: room.disconnectCounts.get(p.actorId) ?? 0,
-      connected: room.sockets.has(p.actorId) || ((room.disconnectCounts.get(p.actorId) ?? 0) >= 2 && room.spectators.has(p.actorId)), forfeited: (room.disconnectCounts.get(p.actorId) ?? 0) >= 2,
+      connected: room.sockets.has(p.actorId) || ((room.disconnectCounts.get(p.actorId) ?? 0) >= 3 && room.spectators.has(p.actorId)), forfeited: (room.disconnectCounts.get(p.actorId) ?? 0) >= 3,
     })) };
   }
 

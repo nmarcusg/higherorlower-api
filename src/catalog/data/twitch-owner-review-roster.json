@@ -1,18 +1,413 @@
 {
   "version": 1,
-  "sourceOrigin": "helix-discovery-review-seed",
+  "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+  "reviewedAt": "2026-11-22",
+  "sourceUrl": "https://www.twitchmetrics.net/channels/follower",
   "items": [
     {
-      "id": "twitch:strogo",
-      "login": "strogo",
-      "displayLabel": "StRoGo",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
+      "id": "twitch:kaicenat",
+      "login": "kaicenat",
+      "displayLabel": "KaiCenat",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 1
+    },
+    {
+      "id": "twitch:ibai",
+      "login": "ibai",
+      "displayLabel": "ibai",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 2
+    },
+    {
+      "id": "twitch:ninja",
+      "login": "ninja",
+      "displayLabel": "Ninja",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 3
+    },
+    {
+      "id": "twitch:auronplay",
+      "login": "auronplay",
+      "displayLabel": "auronplay",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 4
+    },
+    {
+      "id": "twitch:rubius",
+      "login": "rubius",
+      "displayLabel": "Rubius",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 5
+    },
+    {
+      "id": "twitch:xqc",
+      "login": "xqc",
+      "displayLabel": "xQc",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 6
+    },
+    {
+      "id": "twitch:thegrefg",
+      "login": "thegrefg",
+      "displayLabel": "TheGrefg",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 7
+    },
+    {
+      "id": "twitch:jynxzi",
+      "login": "jynxzi",
+      "displayLabel": "Jynxzi",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 8
+    },
+    {
+      "id": "twitch:juansguarnizo",
+      "login": "juansguarnizo",
+      "displayLabel": "juansguarnizo",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 9
+    },
+    {
+      "id": "twitch:tfue",
+      "login": "tfue",
+      "displayLabel": "Tfue",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 10
+    },
+    {
+      "id": "twitch:shroud",
+      "login": "shroud",
+      "displayLabel": "shroud",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 11
+    },
+    {
+      "id": "twitch:elmariana",
+      "login": "elmariana",
+      "displayLabel": "ElMariana",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 12
+    },
+    {
+      "id": "twitch:pokimane",
+      "login": "pokimane",
+      "displayLabel": "pokimane",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 13
+    },
+    {
+      "id": "twitch:caseoh_",
+      "login": "caseoh_",
+      "displayLabel": "caseoh_",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 14
+    },
+    {
+      "id": "twitch:sodapoppin",
+      "login": "sodapoppin",
+      "displayLabel": "sodapoppin",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 15
+    },
+    {
+      "id": "twitch:clix",
+      "login": "clix",
+      "displayLabel": "Clix",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 16
+    },
+    {
+      "id": "twitch:alanzoka",
+      "login": "alanzoka",
+      "displayLabel": "alanzoka",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 17
+    },
+    {
+      "id": "twitch:timthetatman",
+      "login": "timthetatman",
+      "displayLabel": "TimTheTatman",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 18
+    },
+    {
+      "id": "twitch:riotgames",
+      "login": "riotgames",
+      "displayLabel": "Riot Games",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 19
+    },
+    {
+      "id": "twitch:myth",
+      "login": "myth",
+      "displayLabel": "Myth",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 20
+    },
+    {
+      "id": "twitch:arigameplays",
+      "login": "arigameplays",
+      "displayLabel": "AriGameplays",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 21
+    },
+    {
+      "id": "twitch:sypherpk",
+      "login": "sypherpk",
+      "displayLabel": "SypherPK",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 22
+    },
+    {
+      "id": "twitch:rivers_gg",
+      "login": "rivers_gg",
+      "displayLabel": "rivers_gg",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 23
+    },
+    {
+      "id": "twitch:adinross",
+      "login": "adinross",
+      "displayLabel": "AdinRoss",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 24
     },
     {
       "id": "twitch:eslcs",
       "login": "eslcs",
       "displayLabel": "ESLCS",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 25
+    },
+    {
+      "id": "twitch:nickmercs",
+      "login": "nickmercs",
+      "displayLabel": "NICKMERCS",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 26
+    },
+    {
+      "id": "twitch:quackity",
+      "login": "quackity",
+      "displayLabel": "Quackity",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 27
+    },
+    {
+      "id": "twitch:ishowspeed",
+      "login": "ishowspeed",
+      "displayLabel": "IShowSpeed",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 28
+    },
+    {
+      "id": "twitch:fortnite",
+      "login": "fortnite",
+      "displayLabel": "Fortnite",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 29
+    },
+    {
+      "id": "twitch:summit1g",
+      "login": "summit1g",
+      "displayLabel": "summit1g",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 30
+    },
+    {
+      "id": "twitch:amouranth",
+      "login": "amouranth",
+      "displayLabel": "AMOURANTH",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 31
+    },
+    {
+      "id": "twitch:moistcr1tikal",
+      "login": "moistcr1tikal",
+      "displayLabel": "moistcr1tikal",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 32
+    },
+    {
+      "id": "twitch:squeezie",
+      "login": "squeezie",
+      "displayLabel": "Squeezie",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 33
+    },
+    {
+      "id": "twitch:montanablack88",
+      "login": "montanablack88",
+      "displayLabel": "MontanaBlack88",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 34
+    },
+    {
+      "id": "twitch:nickeh30",
+      "login": "nickeh30",
+      "displayLabel": "NickEh30",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 35
+    },
+    {
+      "id": "twitch:loltyler1",
+      "login": "loltyler1",
+      "displayLabel": "loltyler1",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 36
+    },
+    {
+      "id": "twitch:bugha",
+      "login": "bugha",
+      "displayLabel": "Bugha",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 37
+    },
+    {
+      "id": "twitch:stableronaldo",
+      "login": "stableronaldo",
+      "displayLabel": "stableronaldo",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 38
+    },
+    {
+      "id": "twitch:buster",
+      "login": "buster",
+      "displayLabel": "buster",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 39
+    },
+    {
+      "id": "twitch:tubbo",
+      "login": "tubbo",
+      "displayLabel": "Tubbo",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 40
+    },
+    {
+      "id": "twitch:rocketleague",
+      "login": "rocketleague",
+      "displayLabel": "RocketLeague",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 41
+    },
+    {
+      "id": "twitch:quackitytoo",
+      "login": "quackitytoo",
+      "displayLabel": "QuackityToo",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 42
+    },
+    {
+      "id": "twitch:valorant",
+      "login": "valorant",
+      "displayLabel": "VALORANT",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 43
+    },
+    {
+      "id": "twitch:illojuan",
+      "login": "illojuan",
+      "displayLabel": "IlloJuan",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 44
+    },
+    {
+      "id": "twitch:georgenotfound",
+      "login": "georgenotfound",
+      "displayLabel": "GeorgeNotFound",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 45
+    },
+    {
+      "id": "twitch:gotaga",
+      "login": "gotaga",
+      "displayLabel": "Gotaga",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 46
+    },
+    {
+      "id": "twitch:slakuntv",
+      "login": "slakuntv",
+      "displayLabel": "SLAKUNTV",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 47
+    },
+    {
+      "id": "twitch:mrsavage",
+      "login": "mrsavage",
+      "displayLabel": "MrSavage",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 48
+    },
+    {
+      "id": "twitch:dakotaz",
+      "login": "dakotaz",
+      "displayLabel": "dakotaz",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 49
+    },
+    {
+      "id": "twitch:tenz",
+      "login": "tenz",
+      "displayLabel": "TenZ",
+      "sourceOrigin": "twitchmetrics-top-followed-2026-11-22",
+      "status": "ownerApproved",
+      "seedRank": 50
+    },
+    {
+      "id": "twitch:strogo",
+      "login": "strogo",
+      "displayLabel": "StRoGo",
       "sourceOrigin": "helix-discovery-review-seed",
       "status": "ownerApproved"
     },
@@ -27,13 +422,6 @@
       "id": "twitch:fps_shaka",
       "login": "fps_shaka",
       "displayLabel": "fps_shaka",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:montanablack88",
-      "login": "montanablack88",
-      "displayLabel": "MontanaBlack88",
       "sourceOrigin": "helix-discovery-review-seed",
       "status": "ownerApproved"
     },
@@ -101,25 +489,11 @@
       "status": "ownerApproved"
     },
     {
-      "id": "twitch:cs2_maincast",
-      "login": "cs2_maincast",
-      "displayLabel": "cs2_maincast",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "rejected"
-    },
-    {
       "id": "twitch:ironmouse",
       "login": "ironmouse",
       "displayLabel": "ironmouse",
       "sourceOrigin": "helix-discovery-review-seed",
       "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:cs2_paragon_ru",
-      "login": "cs2_paragon_ru",
-      "displayLabel": "cs2_paragon_ru",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "rejected"
     },
     {
       "id": "twitch:meiy_vl",
@@ -1053,88 +1427,18 @@
       "status": "ownerApproved"
     },
     {
-      "id": "twitch:liquidhasuobs",
-      "login": "liquidhasuobs",
-      "displayLabel": "LiquidHasuObs",
+      "id": "twitch:cs2_maincast",
+      "login": "cs2_maincast",
+      "displayLabel": "cs2_maincast",
       "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
+      "status": "rejected"
     },
     {
-      "id": "twitch:minoru04160",
-      "login": "minoru04160",
-      "displayLabel": "軍師ミノル",
+      "id": "twitch:cs2_paragon_ru",
+      "login": "cs2_paragon_ru",
+      "displayLabel": "cs2_paragon_ru",
       "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:kanegon1",
-      "login": "kanegon1",
-      "displayLabel": "ごんかね",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:psp1g",
-      "login": "psp1g",
-      "displayLabel": "PSP1G",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:rdulive",
-      "login": "rdulive",
-      "displayLabel": "RduLIVE",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:dmitry_bale",
-      "login": "dmitry_bale",
-      "displayLabel": "DMITRY_BALE",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:kiruma_ch",
-      "login": "kiruma_ch",
-      "displayLabel": "切嘛",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:epicvoyages",
-      "login": "epicvoyages",
-      "displayLabel": "EpicVoyages",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:vau0307",
-      "login": "vau0307",
-      "displayLabel": "ばぁう",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:alveussanctuary",
-      "login": "alveussanctuary",
-      "displayLabel": "AlveusSanctuary",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:juice",
-      "login": "juice",
-      "displayLabel": "Juice",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:hitch",
-      "login": "hitch",
-      "displayLabel": "Hitch",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
+      "status": "rejected"
     },
     {
       "id": "twitch:luzu_tv",
@@ -1144,263 +1448,11 @@
       "status": "rejected"
     },
     {
-      "id": "twitch:misolo3",
-      "login": "misolo3",
-      "displayLabel": "misolo3",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:olyashaa",
-      "login": "olyashaa",
-      "displayLabel": "olyashaa",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:velja_lol",
-      "login": "velja_lol",
-      "displayLabel": "velja_lol",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:mmgeneral",
-      "login": "mmgeneral",
-      "displayLabel": "斗艾",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:titiseadmin",
-      "login": "titiseadmin",
-      "displayLabel": "あどみん",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:strawberrytabby",
-      "login": "strawberrytabby",
-      "displayLabel": "StrawberryTabby",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:shinyatheninja",
-      "login": "shinyatheninja",
-      "displayLabel": "ShinyaTheNinja",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:dingding248",
-      "login": "dingding248",
-      "displayLabel": "丁義",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:tru3ta1ent",
-      "login": "tru3ta1ent",
-      "displayLabel": "TrU3Ta1ent",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:pizamizu",
-      "login": "pizamizu",
-      "displayLabel": "ぴざみず",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
       "id": "twitch:gronkhtv",
       "login": "gronkhtv",
       "displayLabel": "GronkhTV",
       "sourceOrigin": "helix-discovery-review-seed",
       "status": "rejected"
-    },
-    {
-      "id": "twitch:kasanofff",
-      "login": "kasanofff",
-      "displayLabel": "KASANOFFF",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:jenazad",
-      "login": "jenazad",
-      "displayLabel": "Jenazad",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:daikai4104",
-      "login": "daikai4104",
-      "displayLabel": "大楷",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:jeanmassiet",
-      "login": "jeanmassiet",
-      "displayLabel": "JeanMassiet",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:mashtakof",
-      "login": "mashtakof",
-      "displayLabel": "MashtakOF",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:mayj0501",
-      "login": "mayj0501",
-      "displayLabel": "梅婕",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:doctorul_",
-      "login": "doctorul_",
-      "displayLabel": "Doctorul_",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:pablogaming13",
-      "login": "pablogaming13",
-      "displayLabel": "pablogaming13",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:x2twins",
-      "login": "x2twins",
-      "displayLabel": "x2Twins",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:tortedelini",
-      "login": "tortedelini",
-      "displayLabel": "tortedelini",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:sumitaninasi",
-      "login": "sumitaninasi",
-      "displayLabel": "墨谷",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:voll",
-      "login": "voll",
-      "displayLabel": "Voll",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:kenbogard",
-      "login": "kenbogard",
-      "displayLabel": "kenbogard",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:dheylo",
-      "login": "dheylo",
-      "displayLabel": "Dheylo",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:katarsisgg",
-      "login": "katarsisgg",
-      "displayLabel": "katarsisgg",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:itsjxin",
-      "login": "itsjxin",
-      "displayLabel": "ItsJXin",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:ajak0n",
-      "login": "ajak0n",
-      "displayLabel": "ajak0n",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:sakanatl",
-      "login": "sakanatl",
-      "displayLabel": "sakanaTL",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:nagibatorleon",
-      "login": "nagibatorleon",
-      "displayLabel": "nagibatorleon",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:solaryhs",
-      "login": "solaryhs",
-      "displayLabel": "SolaryHS",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:manhuntaufderflucht",
-      "login": "manhuntaufderflucht",
-      "displayLabel": "Manhuntaufderflucht",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:seoi1016",
-      "login": "seoi1016",
-      "displayLabel": "정서이_",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:bobross",
-      "login": "bobross",
-      "displayLabel": "BobRoss",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:theboxlily",
-      "login": "theboxlily",
-      "displayLabel": "森森鈴蘭",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:kinapoppo",
-      "login": "kinapoppo",
-      "displayLabel": "kinapoppo",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
-    },
-    {
-      "id": "twitch:alohadancetv",
-      "login": "alohadancetv",
-      "displayLabel": "ALOHADANCETV",
-      "sourceOrigin": "helix-discovery-review-seed",
-      "status": "ownerApproved"
     }
   ]
 }

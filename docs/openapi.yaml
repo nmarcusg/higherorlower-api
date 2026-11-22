@@ -1021,7 +1021,7 @@ components:
           properties:
             key:
               type: string
-              enum: [TMDB, STEAMSPY, IGDB, MUSICBRAINZ, DECAPI, RAWG, YOUTUBE, TWITCH, SPOTIFY, NONE]
+              enum: [TMDB, STEAMSPY, IGDB, MUSICBRAINZ, DECAPI, METRIKA, RAWG, YOUTUBE, TWITCH, SPOTIFY, NONE]
             metric:
               type: string
             url:

@@ -102,6 +102,15 @@ describe('room spectator runtime', () => {
     now = 21_000;
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(disconnectCount).toBe(2);
+    expect(forfeited).toBe(false);
+    expect(room.engine.standings().find((player) => player.actorId === 'host')?.eliminated).toBe(false);
+    const returnedAgain: RoomSocket = { id: 'newer', emit: () => undefined, disconnect: () => undefined };
+    room.sockets.set('host', returnedAgain);
+    internals.socketOwner.set(returnedAgain, { sessionId: room.sessionId, actorId: 'host' });
+    runtime.detach(returnedAgain);
+    now = 22_000;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(disconnectCount).toBe(3);
     expect(forfeited).toBe(true);
     expect(room.engine.standings().find((player) => player.actorId === 'host')?.eliminated).toBe(true);
   });

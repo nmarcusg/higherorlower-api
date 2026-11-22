@@ -295,9 +295,9 @@ null active deadlines. The same restricted shape is used by attach, resync,
 phase transitions and match-end events.
 
 During a RUNNING match only, a confirmed registered player connection loss is
-persisted. First loss produces warning 1: there is no reconnect deadline and no
-automatic forfeiture. Timers and normal round penalties continue. The second
-loss immediately forfeits the current match with `DISCONNECT_FORFEIT`; earned
+persisted. First and second losses produce warnings and allow the player to
+reconnect and continue; there is no reconnect deadline. Timers and normal round
+penalties continue. The third loss immediately forfeits the current match with `DISCONNECT_FORFEIT`; earned
 score/stats remain, no new answers are accepted, and reconnect returns to the
 read-only view until match end. Disconnects in a lobby, after match end, for
 spectators, or for sockets displaced by an authenticated replacement do not

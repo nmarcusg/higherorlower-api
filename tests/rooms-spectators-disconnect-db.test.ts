@@ -59,9 +59,10 @@ describe.skipIf(!process.env.DATABASE_URL)('spectator and disconnect persistence
     expect(await recordDisconnect(prisma, host.sessionId, spectator.state.you.actorId)).toBeNull();
     expect(await recordDisconnect(prisma, host.sessionId, host.state.you.actorId)).toBe(1);
     expect(await recordDisconnect(prisma, host.sessionId, host.state.you.actorId)).toBe(2);
+    expect(await recordDisconnect(prisma, host.sessionId, host.state.you.actorId)).toBe(3);
     expect(await markDisconnectForfeit(prisma, host.sessionId, host.state.you.actorId)).toBe(true);
     expect(await recordDisconnect(prisma, host.sessionId, host.state.you.actorId)).toBeNull();
     const forfeiter = await prisma.gameResult.findFirstOrThrow({ where: { sessionId: host.sessionId, actorId: host.state.you.actorId } });
-    expect(forfeiter).toMatchObject({ status: 'ACTIVE', eliminated: true, eliminationReason: 'DISCONNECT_FORFEIT', disconnectCount: 2 });
+    expect(forfeiter).toMatchObject({ status: 'ACTIVE', eliminated: true, eliminationReason: 'DISCONNECT_FORFEIT', disconnectCount: 3 });
   });
 });

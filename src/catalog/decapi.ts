@@ -7,7 +7,9 @@ export class DecapiError extends Error {}
 
 // DecAPI's controller and underlying Twitch repository each cache for 120s.
 const CACHE_ALLOWANCE_MS = 240_000;
-const REQUEST_LIMIT = 60;
+// The first 50 approved identities are the dated TwitchMetrics top-followed
+// seed. Keep DecAPI refreshes aligned to that reviewed roster segment.
+const REQUEST_LIMIT = 50;
 
 /** Offline refresh only. Requests are sequential and never retried. */
 export async function buildDecapiItems(ctx: DecapiContext): Promise<{ items: ProviderItem[]; collectedAt: string }> {

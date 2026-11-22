@@ -96,6 +96,7 @@ describe('category definitions (pure)', () => {
     ).toBe(true);
     const monthly = CATEGORY_DEFINITIONS.find((entry) => entry.id === 'music-monthly-listeners')!;
     expect(isProviderConfigured(monthly, testEnv)).toBe(false);
+    expect(isProviderConfigured(monthly, { ...testEnv, providerKeys: { metrikaApiToken: 'test-token' } })).toBe(true);
     expect(isProviderConfigured(monthly, { ...testEnv, monthlyListenersSnapshotPath: '/operator/reviewed.json' })).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
 import { DecapiError } from './decapi';
 import { ProviderIdentityError } from './provider-identities';
 import { MonthlyListenersSnapshotError } from './monthly-listeners-snapshot';
+import { MetrikaError } from './metrika';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
 import { isSyntheticPlayset, isValidItemValue, normalizeItemName } from '../playsets/validation';
@@ -122,7 +123,7 @@ export function prepareItems(items: ProviderItem[], maxItems: number): PreparedI
 }
 
 function safeRefreshError(err: unknown): string {
-  if (err instanceof ProviderError || err instanceof MonthlyListenersSnapshotError || err instanceof DecapiError || err instanceof ProviderIdentityError || err instanceof RefreshValidationError) {
+  if (err instanceof ProviderError || err instanceof MonthlyListenersSnapshotError || err instanceof MetrikaError || err instanceof DecapiError || err instanceof ProviderIdentityError || err instanceof RefreshValidationError) {
     return err.message.slice(0, 500);
   }
   return 'Provider refresh failed.';
@@ -306,6 +307,7 @@ export async function refreshCatalog(
     tmdbApiKey: env.tmdbApiKey,
     youtubeApiKey: env.providerKeys.youtube,
     monthlyListenersSnapshotPath: env.monthlyListenersSnapshotPath,
+    metrikaApiToken: env.providerKeys.metrikaApiToken,
     now,
     twitchClientId: env.providerKeys.twitchClientId,
     twitchClientSecret: env.providerKeys.twitchClientSecret,
