@@ -107,7 +107,7 @@ session creation, scoring, or catalog reads.
 | `TMDB_API_KEY` | live import only | — | Required by `npm run import:providers` and for TMDB categories to report `SUPPORTED`. |
 | `YOUTUBE_API_KEY` | YouTube refresh | — | YouTube Data API subscriber counts. |
 | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | IGDB refresh | — | Twitch application credentials for IGDB game release dates. |
-| `METRIKA_API_TOKEN` | Metrika refresh | — | Metrika Spotify monthly listeners. DecAPI Twitch followers require no token. |
+| `MONTHLY_LISTENERS_SNAPSHOT_PATH` | monthly-listener refresh | — | Path to a reviewed local Spotify monthly-listener snapshot; see [instructions](docs/monthly-listeners-snapshot.md). |
 | `RAWG_API_KEY`, `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Parsed legacy settings; current catalog adapters do not use them. |
 
 Environment is validated with Zod at startup; errors are redacted and never echo
@@ -233,9 +233,9 @@ Twitch followers, and music album count/monthly listeners/release date.
 Definitions live in `src/catalog/definitions.ts`; refresh freshness/status lives
 in the `categories` table. All 11 IDs have an adapter wired in source; this does
 not establish that all 11 have playable real data in a particular environment.
-They use TMDB, SteamSpy, IGDB, YouTube, local MusicBrainz snapshots, Metrika, and DecAPI.
+They use TMDB, SteamSpy, IGDB, YouTube, local MusicBrainz and reviewed Spotify snapshots, and DecAPI.
 
-Refresh defaults to up to 100 items per category, 20 for Metrika monthly listeners,
+Refresh defaults to up to 100 items per category, including monthly listeners,
 and 60 for DecAPI Twitch followers. DecAPI is capped at 60 requests per refresh. TMDB
 popular-movie pagination is bounded and backfills invalid or duplicate results.
 SteamSpy game ratings use eligible titles with at least 50 reviews from its
@@ -258,15 +258,9 @@ time. DecAPI supplies no collection timestamp, so Twitch uses request start minu
 and room starts; existing session snapshots remain frozen. Catalog reads never
 call a provider, and public previews never include numeric values.
 
-Metrika currently documents 100 free requests per month. With the default 20
-items, a full successful refresh uses two requests for monthly listeners, with
-no automatic retries; a dry run also makes provider requests. The account quota
-is shared and there is no local monthly usage ledger, so remaining quota is
-unknown. Earlier Metrika requests returned HTTP 403 with quota exhausted and a
-reported reset of 2026-12-01; recheck access before refreshing. Metric results
-remain unverified. No automatic upgrade or renewal is made. DecAPI is a free public
-follower-count source, but direct connectivity timed out on 2026-11-22; the replacement
-is fixture-tested and has not been live-verified or deployed.
+The local replacement reads reviewed Spotify monthly listeners from `MONTHLY_LISTENERS_SNAPSHOT_PATH` with zero API calls; no reviewed file has been provided and Spotify's public UI was unreachable. See the [snapshot instructions](docs/monthly-listeners-snapshot.md). DecAPI is a public follower-count source with at most 60 requests per refresh and no token; direct connectivity timed out on 2026-11-22, so live results remain unverified. Neither replacement requires a Metrika token in the new runtime. Verify `/version` matches this checkout before hosted acceptance; the previous fully accepted baseline was `a5008a9`.
+
+Catalog refresh stores items in the database, and each game uses its frozen session snapshot. Gameplay makes zero external provider calls, including with five concurrent players.
 
 ## Guest rooms
 
@@ -336,7 +330,7 @@ successful start do not alter the active snapshot.
   equal to `DATABASE_URL`. Existing migrations are unaffected.
 - **Creator accounts:** Supabase Auth (verification described below).
 - **Catalog providers:** TMDB, SteamSpy, IGDB, YouTube, dated MusicBrainz
-  snapshots, Metrika, and DecAPI are wired as described above. Configuration and fresh,
+  snapshots, reviewed Spotify snapshots, and DecAPI are wired as described above. Configuration and fresh,
   usable content determine availability. World Bank/countries is not a category.
 - **Images:** Supabase Storage is the target for playset images in a later pass; not
   implemented here.
@@ -479,8 +473,8 @@ curl -s localhost:$PORT/api/v1/health; curl -s localhost:$PORT/api/v1/ready
 ### Known limitations / missing configuration
 
 - `DATABASE_URL` is required to create migrations, seed and run the API/DB suite.
-- TMDB, IGDB, YouTube and Metrika refreshes require their respective credentials;
-  SteamSpy and the dated MusicBrainz snapshots do not. Offline/CI tests use
+- TMDB, IGDB and YouTube refreshes require their respective credentials;
+  SteamSpy, DecAPI and local snapshots do not. Offline/CI tests use
   injected fake fetches, never real provider calls.
 - No hosted-environment verification is claimed here; checks were run against the
   local Docker PostgreSQL instance only.

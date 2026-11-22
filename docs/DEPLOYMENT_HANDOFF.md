@@ -93,7 +93,7 @@ and does not treat a successful cold start as a failure.
 | `TMDB_API_KEY` | catalog refresh | — | TMDB categories need it to become `SUPPORTED`. |
 | `YOUTUBE_API_KEY` | YouTube refresh | — | YouTube Data API subscriber counts. |
 | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | IGDB refresh | — | Twitch application credentials for IGDB game release dates. |
-| `METRIKA_API_TOKEN` | Metrika refresh | — | Spotify monthly listeners and Twitch followers. |
+| `MONTHLY_LISTENERS_SNAPSHOT_PATH` | monthly-listener refresh | — | Local reviewed Spotify snapshot; see [instructions](monthly-listeners-snapshot.md). |
 | `RAWG_API_KEY`, `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | no | — | Parsed legacy settings; current catalog adapters do not use them. |
 | `BUILD_COMMIT` / `BUILD_TIME` | no | — | Safe build fallback values; `RENDER_GIT_COMMIT` is preferred. |
 
@@ -234,21 +234,12 @@ prints tokens and never calls a provider.
 
 ## 12. Known limitations
 
-- Runtime `c59aa55` passed hosted HTTP, creator, all four multiplayer modes, HP and browser transport checks. Query `/api/v1/version` for the latest deployed revision. The all-11-real-content gate remains incomplete: seven categories are supported with 100 real items each; SteamSpy's two categories are degraded with 16 synthetic items each after invalid `tooManyConnections` responses, and both Metrika categories are unavailable.
+- Verify the target revision with `/version`; the previous fully accepted baseline was `a5008a9`. The all-11-real-content gate is incomplete: seven categories are supported with 100 real items each, both SteamSpy categories are degraded with 16 synthetic items each, and monthly listeners and Twitch followers are unavailable.
+- The monthly-listener replacement reads a reviewed file from `MONTHLY_LISTENERS_SNAPSHOT_PATH` (default 100 items, zero API calls). No reviewed file has been provided, and Spotify's public UI was unreachable. Follow the [snapshot instructions](monthly-listeners-snapshot.md).
+- The DecAPI Twitch replacement makes at most 60 public requests per refresh, with no token and no retries. Its source time conservatively subtracts 240 seconds for caches. Connectivity timed out on 22 November; live results are unverified. Neither replacement requires a Metrika token in this runtime.
+- Both metrics expire after 14 days. Stale or missing data blocks new solo sessions, room creation and room starts. Refresh stores items in the database; each game uses a frozen session snapshot and makes zero external provider calls during gameplay, including for five concurrent players. MusicBrainz snapshots remain dated 2026-10-14 and 2026-10-15.
 - The production and two localhost origins are configured. `TRUST_PROXY` remains 0; verify actual proxy topology and client IP behavior before changing it.
-- Single process only; no Redis adapter / multi-instance support.
-- Live match restart recovery is not implemented (cancelled on boot).
-- Metrika refreshes observed HTTP 403 because the account quota was exhausted;
-  the reported reset is 2026-12-01. Neither category has verified fresh results.
-  Metrika currently documents 100 free requests per month; the default 20-item
-  refresh uses two requests per category without automatic retries. Dry runs
-  consume requests too, and no local monthly quota ledger or automatic upgrade
-  exists. The latest check reported exhausted quota; recheck access and terms before refresh.
-- Twitch follower totals could use the [official Twitch API](https://dev.twitch.tv/docs/api/reference/#get-channel-followers) without Metrika’s monthly quota, but it requires user OAuth authorization, a user access token and renewal, and is subject to Twitch rate limits. The available client ID and secret alone are insufficient; this alternative is not implemented. Spotify’s official artist endpoint does not expose monthly listeners, so that category remains unresolved without a suitable provider.
-- Metrika data has a 14-day hard freshness limit based on the oldest source
-  collection time. Stale or missing data blocks new solo sessions, room
-  creation and room starts. The MusicBrainz album-count and release-date
-  snapshots are dated 2026-10-14 and 2026-10-15 respectively, not live data.
+- Single process only; no Redis adapter / multi-instance support. Live match restart recovery is not implemented (cancelled on boot).
 - Images/uploads are out of scope.
 - The remaining Prisma `deepmerge-ts` high advisory is accepted and documented in
   [`dependency-advisories.md`](dependency-advisories.md).

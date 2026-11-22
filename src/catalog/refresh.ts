@@ -1,6 +1,6 @@
 import { DecapiError } from './decapi';
 import { ProviderIdentityError } from './provider-identities';
-import { MetrikaError } from './metrika';
+import { MonthlyListenersSnapshotError } from './monthly-listeners-snapshot';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
 import { isSyntheticPlayset, isValidItemValue, normalizeItemName } from '../playsets/validation';
@@ -122,7 +122,7 @@ export function prepareItems(items: ProviderItem[], maxItems: number): PreparedI
 }
 
 function safeRefreshError(err: unknown): string {
-  if (err instanceof ProviderError || err instanceof MetrikaError || err instanceof DecapiError || err instanceof ProviderIdentityError || err instanceof RefreshValidationError) {
+  if (err instanceof ProviderError || err instanceof MonthlyListenersSnapshotError || err instanceof DecapiError || err instanceof ProviderIdentityError || err instanceof RefreshValidationError) {
     return err.message.slice(0, 500);
   }
   return 'Provider refresh failed.';
@@ -305,7 +305,7 @@ export async function refreshCatalog(
     maxItems: Math.min(MAX_ITEMS, Math.max(MIN_ITEMS, options.maxItems ?? 100)),
     tmdbApiKey: env.tmdbApiKey,
     youtubeApiKey: env.providerKeys.youtube,
-    metrikaApiToken: env.providerKeys.metrikaApiToken,
+    monthlyListenersSnapshotPath: env.monthlyListenersSnapshotPath,
     now,
     twitchClientId: env.providerKeys.twitchClientId,
     twitchClientSecret: env.providerKeys.twitchClientSecret,
@@ -314,11 +314,9 @@ export async function refreshCatalog(
 
   const outcomes: RefreshOutcome[] = [];
   for (const id of ids) {
-    const categoryContext = options.maxItems === undefined && id === 'music-monthly-listeners'
-      ? { ...context, maxItems: 20 }
-      : options.maxItems === undefined && id === 'twitch-followers'
-        ? { ...context, maxItems: 60 }
-        : context;
+    const categoryContext = options.maxItems === undefined && id === 'twitch-followers'
+      ? { ...context, maxItems: 60 }
+      : context;
     outcomes.push(await refreshOne(prisma, env, id, options, categoryContext, now));
   }
   return outcomes;

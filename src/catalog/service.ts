@@ -159,7 +159,7 @@ function availabilityFor(
     return {
       availability: 'DEGRADED',
       unavailableReason:
-        'Cached content is available, but provider credentials are not configured.',
+        'Cached content is available, but the refresh source is not configured.',
       playable,
       synthetic,
     };

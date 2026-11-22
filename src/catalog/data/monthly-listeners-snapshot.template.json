@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "category": "music-monthly-listeners",
+  "metric": "SpotifyMonthlyListeners",
+  "source": { "name": "Spotify", "url": "https://open.spotify.com/" },
+  "observedAt": "",
+  "reviewedAt": "",
+  "reviewer": "",
+  "items": []
+}

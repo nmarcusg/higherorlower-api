@@ -1,15 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { categoryDefinition } from '../src/catalog/definitions';
-import { METRIKA_MAX_AGE_MS } from '../src/catalog/freshness';
+import { METRIC_MAX_AGE_MS } from '../src/catalog/freshness';
 import { GameRuntime } from '../src/games/runtime';
 import { createSoloSession } from '../src/games/service';
 import { hashToken } from '../src/middleware/game-auth';
 import { createRoom, joinRoom, startRoom } from '../src/rooms/service';
 
 // Explicit opt-in: this test owns the fixed system identifiers in a disposable DB.
-const enabled = Boolean(process.env.DATABASE_URL) && process.env.METRIKA_FRESHNESS_DB_TEST === '1';
-describe.skipIf(!enabled)('Metrika match freshness boundary', () => {
+const enabled = Boolean(process.env.DATABASE_URL) && process.env.PROVIDER_FRESHNESS_DB_TEST === '1';
+describe.skipIf(!enabled)('Volatile provider match freshness boundary', () => {
   const definition = categoryDefinition('twitch-followers')!;
   const playsetId = definition.playsetId!;
   const prisma = new PrismaClient();
@@ -19,7 +19,7 @@ describe.skipIf(!enabled)('Metrika match freshness boundary', () => {
 
   beforeAll(async () => {
     if (await prisma.playset.findUnique({ where: { id: playsetId } }) || await prisma.category.findUnique({ where: { id: definition.id } })) {
-      throw new Error('Freshness test requires an isolated database without the Metrika fixture.');
+      throw new Error('Freshness test requires an isolated database without the Volatile provider fixture.');
     }
     const { id, title, description, domain, valueKind, metricName, metricUnit, providerKey, providerMetric, providerUrl, provenanceLabel, sortOrder } = definition;
     await prisma.category.create({ data: { id, title, description, domain, valueKind, metricName, metricUnit, providerKey, providerMetric, providerUrl, provenanceLabel, sortOrder, playsetId, lastRefreshedAt: new Date() } });
@@ -44,7 +44,7 @@ describe.skipIf(!enabled)('Metrika match freshness boundary', () => {
     sessions.push(host.sessionId);
     await joinRoom(prisma, { code: host.roomCode, nickname: 'Guest' }, 7);
     const before = await prisma.gameSession.findUniqueOrThrow({ where: { id: solo.sessionId } });
-    await prisma.category.update({ where: { id: definition.id }, data: { lastRefreshedAt: new Date(Date.now() - METRIKA_MAX_AGE_MS - 10_000) } });
+    await prisma.category.update({ where: { id: definition.id }, data: { lastRefreshedAt: new Date(Date.now() - METRIC_MAX_AGE_MS - 10_000) } });
     await expect(createSoloSession(prisma, runtime, { playsetId, mode: 'CLASSIC' }, 7)).rejects.toMatchObject({ statusCode: 404 });
     await expect(createRoom(prisma, { playsetId, nickname: 'Host', mode: 'PVP_SPEED' }, 7)).rejects.toMatchObject({ statusCode: 404 });
     await expect(startRoom(prisma, host.sessionId, hashToken(host.gameToken))).rejects.toMatchObject({ code: 'ROOM_CONTENT_UNAVAILABLE' });

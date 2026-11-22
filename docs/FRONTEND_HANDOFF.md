@@ -2,7 +2,7 @@
 
 ## Release boundary — 22 November 2026
 
-Runtime commit `c59aa55` was deployed and verified on 22 November 2026. The owner requires all 11 categories to have real data before final handoff; that gate is **incomplete**. Seven categories have 100 real items each and are `SUPPORTED`. Both SteamSpy categories remain `DEGRADED` with 16 synthetic items each after the provider returned invalid non-JSON `tooManyConnections` responses. Both previously Metrika-backed categories are `UNAVAILABLE`: the account returned HTTP 403 for exhausted quota with a reported 1 December reset. The latest check reported exhausted quota. No paid plan was selected or stale Metrika snapshot imported. Query `/version` for the latest deployed documentation revision.
+This revision removes Metrika from runtime refreshes. Verify the hosted revision with `/version`; the previous fully accepted baseline was `a5008a9`. Replacement data-source availability remains unverified. The all-11-real-content gate remains **incomplete**: seven categories have 100 real items each and are `SUPPORTED`, two SteamSpy categories are `DEGRADED` with 16 synthetic items each after invalid `tooManyConnections` responses, and monthly listeners and Twitch followers are `UNAVAILABLE`. Query `/version` to verify the deployed revision.
 
 ## Client configuration
 
@@ -18,7 +18,7 @@ Chosen browser origins: `https://higher-lower-deluxe.vercel.app`, `http://localh
 - Multiplayer rules versions are `pvp-speed-1.1.0`, `pvp-score-race-1.1.0`, `pvp-speed-streak-1.1.0`, and `pvp-speed-hp-1.1.0`. HP rules: start/max 100 HP; correct +10 capped at 100; wrong/timeout −25; zero eliminates.
 - Shared-round modes withhold correctness until reveal; score race returns private correctness/points/score immediately. Single process only; restart cancels active matches, and terminal receipts last 30 seconds in memory.
 
-Refresh defaults to up to 100 items for non-Metrika categories; actual counts depend on eligible results. TMDB uses bounded popular-movie pagination, and SteamSpy rating selection uses eligible titles from its activity pool rather than only the highest ratings. Multiplayer uses shuffled decks, avoiding immediate reuse while eligible alternatives remain.
+Local refresh defaults to up to 100 items per category, except 60 for Twitch; actual counts depend on eligible results. TMDB uses bounded popular-movie pagination, and SteamSpy rating selection uses eligible titles from its activity pool rather than only the highest ratings. Multiplayer uses shuffled decks, avoiding immediate reuse while eligible alternatives remain.
 
 ## Categories
 
@@ -35,17 +35,15 @@ Hosted catalog status at verification:
 | youtube-subscribers | YouTube Data API public counts | SUPPORTED, 100 real items |
 | music-album-count | Dated MusicBrainz snapshot, 14 October | SUPPORTED, 100 real items |
 | music-album-release-date | Dated MusicBrainz snapshot, 15 October | SUPPORTED, 100 real items |
-| music-monthly-listeners | Metrika Spotify monthly-listener metric | UNAVAILABLE, quota |
+| music-monthly-listeners | Reviewed local Spotify snapshot (local replacement) | UNAVAILABLE; no reviewed snapshot |
 | twitch-followers | DecAPI with approved Twitch roster (source change in local code only) | UNAVAILABLE; live verification pending |
 
-Music snapshot dates are retained; importing them does not make the source newly collected. Artist imagery requiring attribution is omitted where the item contract cannot carry its credits. Metrika monthly listeners use approved identities, batches of at most 10, and no automatic retries; default 20 items costs at most two requests per successful run. DecAPI Twitch refresh uses at most 60 sequential requests, no token, and no retries. Direct connectivity timed out on 22 November; its fixture-tested replacement is not live-verified or deployed. Dry runs also call providers. The documented free quota is 100 requests/month across consumers; the latest check reported exhausted quota: https://metrika.run/docs.
+Music snapshot dates are retained; importing them does not make the source newly collected. The monthly-listener replacement reads an operator-reviewed file from `MONTHLY_LISTENERS_SNAPSHOT_PATH`, defaults to 100 items and makes zero API calls. No reviewed file has been provided, and Spotify's public UI was unreachable. See [snapshot instructions](monthly-listeners-snapshot.md). The DecAPI Twitch replacement uses at most 60 sequential public requests, no token and no retries. Connectivity timed out on 22 November, so it remains unverified. Neither replacement requires a Metrika token in this runtime.
 
-The [official Twitch Get Channel Followers API](https://dev.twitch.tv/docs/api/reference/#get-channel-followers) is a possible alternative for Twitch follower totals without Metrika’s monthly quota. It requires a Twitch user access token, user OAuth authorization and token renewal, and remains subject to Twitch rate limits. The available application client ID and secret alone are insufficient; this alternative is not implemented. Spotify’s official artist endpoint does not provide the monthly-listener metric, so it does not resolve that category. No category metric has been changed.
-
-Monthly-listener and Twitch follower collection timestamps must be available, not future, and at most 14 days old. DecAPI supplies no collection timestamp, so Twitch records request start minus 240 seconds for its two cache layers. The oldest accepted observation is persisted in category freshness. Catalog availability and direct new solo/room creation/start fail closed after expiry; already frozen matches remain intact. No provider request runs during scoring or session reads.
+Both metrics have a 14-day freshness limit. DecAPI supplies no collection timestamp, so Twitch records request start minus 240 seconds for its two cache layers. Stale or missing data prevents new solo sessions, room creation and room starts; existing frozen games remain intact. Refresh stores items in the database and each game uses its session snapshot: gameplay makes zero external provider calls, including with five concurrent players.
 
 ## Acceptance remaining
 
 Fresh real SteamSpy, monthly-listener and Twitch follower ingestion, verification that all 11 categories have real playable content, and proxy/IP verification remain. Hosted HTTP, creator, all-mode multiplayer, HP and browser transport checks passed for runtime `c59aa55`; see [deployed verification](DEPLOYED_VERIFICATION.md). See [deployment operations](DEPLOYMENT_HANDOFF.md) for commands and secrets configuration.
 
-Another Twitch candidate is community-hosted [DecAPI](https://github.com/Decicus/DecAPI), whose public followcount endpoint and per-minute rate-limit headers are documented. No monthly allowance is advertised in those docs, but this is not an unlimited-service guarantee. A connectivity check from the operator environment timed out on 22 November; it is not an implemented or live-verified replacement in this release.
+Community-hosted [DecAPI](https://github.com/Decicus/DecAPI), whose public followcount endpoint and per-minute rate-limit headers are documented. No monthly allowance is advertised in those docs, but this is not an unlimited-service guarantee. A connectivity check from the operator environment timed out on 22 November; the local replacement is not live-verified or deployed.

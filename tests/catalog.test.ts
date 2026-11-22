@@ -91,9 +91,12 @@ describe('category definitions (pure)', () => {
     expect(
       isProviderConfigured(twitch, {
         ...testEnv,
-        providerKeys: { metrikaApiToken: 'test' },
+        providerKeys: {},
       }),
     ).toBe(true);
+    const monthly = CATEGORY_DEFINITIONS.find((entry) => entry.id === 'music-monthly-listeners')!;
+    expect(isProviderConfigured(monthly, testEnv)).toBe(false);
+    expect(isProviderConfigured(monthly, { ...testEnv, monthlyListenersSnapshotPath: '/operator/reviewed.json' })).toBe(true);
   });
 });
 
