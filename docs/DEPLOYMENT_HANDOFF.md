@@ -160,8 +160,8 @@ disposable/staging database first to confirm counts.
 | Creator HTTP body | 128 KiB |
 | Room players | 2–35 |
 | Lobby TTL | 30 minutes |
-| PVP_SPEED / STREAK / HP | 5 rounds × 15s, 3s reveal, 3s countdown |
-| PVP_SCORE_RACE | 5-minute match, 3s countdown, 500ms feedback |
+| PVP_SPEED / STREAK / HP | 5–30 rounds (default 5), 3/5/10/15s answers (default 15s), 3s reveal, 3s countdown |
+| PVP_SCORE_RACE | 1–15 minutes (default 5), 3s countdown, 500ms feedback |
 | Answers | One per player per question/round |
 | Socket connections / events | 50 per IP / 20 per socket per second (configurable) |
 | Socket message | 16 KiB |

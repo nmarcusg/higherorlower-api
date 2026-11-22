@@ -9,6 +9,7 @@ import { GameRuntime } from '../src/games/runtime';
 import { createPrismaFinalizer } from '../src/games/service';
 import { seedSyntheticFixtures } from '../prisma/seed';
 import { cancelExpiredLobbies } from '../src/rooms/service';
+import { RoomRuntime } from '../src/rooms/runtime';
 
 const hasDb = Boolean(process.env.DATABASE_URL);
 
@@ -55,6 +56,7 @@ interface RoomCreateResponse {
 describe.skipIf(!hasDb)('guest room lifecycle', () => {
   let prisma: PrismaClient;
   let runtime: GameRuntime;
+  let roomRuntime: RoomRuntime;
   let server: Server;
   let baseUrl: string;
 
@@ -114,7 +116,8 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
       finalizer: createPrismaFinalizer(prisma),
       sweepIntervalMs: 100_000,
     });
-    const app = createApp({ env: testEnv, prisma, runtime });
+    roomRuntime = new RoomRuntime({ prisma, finalizer: { finalize: async () => {} }, sweepIntervalMs: 100_000 });
+    const app = createApp({ env: testEnv, prisma, runtime, roomRuntime });
     server = createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -122,6 +125,7 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
 
   afterAll(async () => {
     runtime?.stop();
+    roomRuntime?.stop();
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
     await prisma.gameResult.deleteMany({ where: { session: { kind: 'ROOM' } } });
     await prisma.gameSession.deleteMany({ where: { kind: 'ROOM' } });
@@ -225,6 +229,39 @@ describe.skipIf(!hasDb)('guest room lifecycle', () => {
       mode: 'CLASSIC',
     });
     expect(badMode.status).toBe(400);
+  });
+
+  it('freezes host options through HTTP creation and the runtime engine', async () => {
+    const roundsHost = await post('/api/v1/rooms', {
+      playsetId: 'system-movies', nickname: 'Rounds Host', mode: 'PVP_SPEED',
+      roundCount: 7, answerTimeSeconds: 3,
+    });
+    expect(roundsHost.status).toBe(201);
+    const roundsRoom = await roundsHost.json() as RoomCreateResponse & { state: RoomState & { settings: { roundCount: number; roundDurationMs: number } } };
+    expect(roundsRoom.state.settings).toMatchObject({ roundCount: 7, roundDurationMs: 3_000 });
+    const roundsStored = await prisma.gameSession.findUniqueOrThrow({ where: { id: roundsRoom.sessionId } });
+    expect(roundsStored.settings).toMatchObject({ roundCount: 7, roundDurationMs: 3_000 });
+    const roundsGuest = await joinRoom(roundsRoom.roomCode, 'Rounds Guest');
+    expect((await post(`/api/v1/rooms/${roundsRoom.sessionId}/start`, {}, roundsRoom.gameToken)).status).toBe(200);
+    const roundsEngine = await roomRuntime.ensureRoom(roundsRoom.sessionId);
+    expect(roundsEngine?.engine.stateFor(roundsRoom.state.you.actorId, Date.now())).toMatchObject({ totalRounds: 7 });
+
+    const raceHost = await post('/api/v1/rooms', {
+      playsetId: 'system-movies', nickname: 'Race Host', mode: 'PVP_SCORE_RACE', matchDurationMinutes: 2,
+    });
+    expect(raceHost.status).toBe(201);
+    const raceRoom = await raceHost.json() as RoomCreateResponse & { state: RoomState & { settings: { matchDurationMs: number } } };
+    expect(raceRoom.state.settings.matchDurationMs).toBe(120_000);
+    const raceStored = await prisma.gameSession.findUniqueOrThrow({ where: { id: raceRoom.sessionId } });
+    expect(raceStored.settings).toMatchObject({ matchDurationMs: 120_000 });
+    await joinRoom(raceRoom.roomCode, 'Race Guest');
+    const raceStarted = await post(`/api/v1/rooms/${raceRoom.sessionId}/start`, {}, raceRoom.gameToken);
+    expect(raceStarted.status).toBe(200);
+    const raceStartedState = await raceStarted.json() as RoomState;
+    const raceEngine = await roomRuntime.ensureRoom(raceRoom.sessionId);
+    const raceState = raceEngine?.engine.watchState(Date.now());
+    expect(raceState?.matchEndsAt! - (Date.parse(raceStartedState.startedAt!) + 3_000)).toBe(120_000);
+    expect(roundsGuest.sessionId).toBe(roundsRoom.sessionId);
   });
 
   it('joins by lowercase code and reconnects as the same participant', async () => {

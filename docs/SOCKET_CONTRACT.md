@@ -221,10 +221,15 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 
 ## Presets
 
+Set `matchDurationMinutes` when creating a Score Race room, or `roundCount`
+and `answerTimeSeconds` for a shared-round room. Omitted options use the
+defaults below. The server returns the effective settings to lobby members;
+there is no settings-edit endpoint, and a rematch inherits its room settings.
+
 | Mode | Rules version | Transport behavior |
 | --- | --- | --- |
 | `PVP_SPEED` | `pvp-speed-1.1.0` | Shared rounds; private acceptance; shared reveal. |
-| `PVP_SCORE_RACE` | `pvp-score-race-1.1.0` | 5-minute fixed race; private independent questions; immediate private correctness; public scores only. |
+| `PVP_SCORE_RACE` | `pvp-score-race-1.1.0` | Timed race; private independent questions; immediate private correctness; public scores only. |
 | `PVP_SPEED_STREAK` | `pvp-speed-streak-1.1.0` | Shared rounds; reachable ×1.25/×1.5 streak multipliers; streak shown at reveal. |
 | `PVP_SPEED_HP` | `pvp-speed-hp-1.1.0` | Shared rounds; wrong/no answer loses HP; 0 HP eliminates; HP shown at reveal. |
 
@@ -233,7 +238,7 @@ alternative remains; pairs still require unequal values.
 
 ### Shared-round rules (PVP_SPEED / STREAK / HP)
 
-- 5 rounds; 15s per question; 3s reveal; 3s countdown (defaults).
+- Host chooses 5–30 rounds (default 5) and 3, 5, 10 or 15 seconds per question (default 15) at room creation. Reveal and countdown remain 3 seconds.
 - All active players share one pair and one `closesAt`.
 - Speed base score: `100 + floor(900 * remainingMs / roundDurationMs)`.
 - Wrong or no answer: `0` speed points.
@@ -247,7 +252,7 @@ alternative remains; pairs still require unequal values.
 
 ### Score race rules (PVP_SCORE_RACE)
 
-- Fixed 5-minute match after a 3s countdown.
+- Host chooses 1–15 minutes (default 5) at room creation; the match follows a 3s countdown.
 - Each player has a private question stream from the same frozen item pool.
 - Correct answer: +1; wrong: 0; both advance after the same feedback delay.
 - The answer ack and `answer:accepted` include that player's own `correct`, `points`

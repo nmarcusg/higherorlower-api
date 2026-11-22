@@ -352,7 +352,14 @@ export async function createRoom(
   if (!content) throw ApiError.notFound('Playset not found or not available.');
 
   const now = Date.now();
-  const settings = presetForMode(input.mode);
+  const preset = presetForMode(input.mode);
+  const settings: RoomSettings = input.mode === 'PVP_SCORE_RACE'
+    ? { ...preset, matchDurationMs: (input.matchDurationMinutes ?? 5) * 60_000 }
+    : {
+        ...preset,
+        roundCount: input.roundCount ?? preset.roundCount,
+        roundDurationMs: (input.answerTimeSeconds ?? 15) * 1_000,
+      };
   const sessionId = randomUUID();
   const actorId = randomUUID();
   const gameToken = randomBytes(32).toString('hex');

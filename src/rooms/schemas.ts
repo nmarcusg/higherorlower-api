@@ -37,13 +37,27 @@ const actorId = z
     'Invalid actor id.',
   );
 
-export const createRoomSchema = z
-  .object({
+const createRoomBaseSchema = z.object({
     playsetId: identifier,
     nickname,
     mode: z.enum(['PVP_SPEED', 'PVP_SCORE_RACE', 'PVP_SPEED_STREAK', 'PVP_SPEED_HP']),
-  })
-  .strict();
+    /** Score race length; accepted only for PVP_SCORE_RACE. */
+    matchDurationMinutes: z.number().int().min(1).max(15).optional(),
+    /** Round-based modes only. */
+    roundCount: z.number().int().min(5).max(30).optional(),
+    /** Round-based modes only; maps to roundDurationMs in frozen settings. */
+    answerTimeSeconds: z.union([z.literal(3), z.literal(5), z.literal(10), z.literal(15)]).optional(),
+  }).strict();
+
+export const createRoomSchema = createRoomBaseSchema.superRefine((value, ctx) => {
+  if (value.mode === 'PVP_SCORE_RACE') {
+    if (value.roundCount !== undefined || value.answerTimeSeconds !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Round count and answer time apply only to round-based modes.' });
+    }
+  } else if (value.matchDurationMinutes !== undefined) {
+    ctx.addIssue({ code: 'custom', message: 'Match duration applies only to score race rooms.' });
+  }
+});
 
 export const joinRoomSchema = z
   .object({

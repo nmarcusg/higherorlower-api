@@ -1266,6 +1266,23 @@ components:
           maxLength: 24
         mode:
           $ref: '#/components/schemas/RoomMode'
+        matchDurationMinutes:
+          type: integer
+          minimum: 1
+          maximum: 15
+          default: 5
+          description: Score Race only; match length in minutes.
+        roundCount:
+          type: integer
+          minimum: 5
+          maximum: 30
+          default: 5
+          description: Shared-round modes only; total number of rounds.
+        answerTimeSeconds:
+          type: integer
+          enum: [3, 5, 10, 15]
+          default: 15
+          description: Shared-round modes only; answer time per round in seconds.
 
     JoinRoomRequest:
       type: object

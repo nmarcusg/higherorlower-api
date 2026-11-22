@@ -291,11 +291,11 @@ successful start do not alter the active snapshot.
 - Live rounds use Socket.IO (`/socket.io`) with handshake auth
   `{ sessionId, gameToken }`. Lifecycle remains HTTP-authoritative. See
   [`docs/SOCKET_CONTRACT.md`](docs/SOCKET_CONTRACT.md).
-- `PVP_SPEED` v1: 5 shared rounds × 15s, 3s reveal/countdown. A correct answer
+- `PVP_SPEED` v1: 5–30 shared rounds (default 5), answer time 3, 5, 10 or 15 seconds (default 15), 3s reveal/countdown. A correct answer
   scores `100 + floor(900 * remainingMs / roundDurationMs)`; wrong/no answer
   scores 0. Acceptance is private; correctness, the right value, per-round deltas
   and standings are withheld until the synchronized reveal.
-- `PVP_SCORE_RACE`: fixed 5-minute race, private independent questions, +1 per
+- `PVP_SCORE_RACE`: 1–15 minute race (default 5), private independent questions, +1 per
   correct, 0 for wrong, equal feedback delay; public scores only.
 - `PVP_SPEED_STREAK` (`pvp-speed-streak-1.1.0`): `PVP_SPEED` timing with
   ×1.25/×1.5 multipliers at streaks 3/5; wrong/timeout resets. The original ×2
