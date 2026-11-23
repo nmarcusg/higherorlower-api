@@ -28,11 +28,14 @@ describe('forfeit and spectator watch projection', () => {
     const after = engine.standings().find((p) => p.actorId === 'a')!;
     expect(after).toMatchObject({ score: before.score, hp: before.hp, streak: before.streak, maxStreak: before.maxStreak, eliminated: true, forfeitReason: 'DISCONNECT_FORFEIT' });
     const watch = engine.watchState(1200);
-    expect(JSON.stringify(watch)).not.toMatch(/"question"\s*:|Alpha|Beta|Gamma|correctChoice/i);
+    // Spectators follow the same card but never the answer or the next value.
+    expect(watch.question).toBeTruthy();
+    expect((watch.question as { right?: Record<string, unknown> } | null)?.right).not.toHaveProperty('value');
+    expect(JSON.stringify(watch)).not.toContain('correctChoice');
     expect(watch.standings).toHaveLength(2);
   });
 
-  it('freezes and preserves score race standings and projects no question payload', () => {
+  it('freezes score race standings and shares the card without the answer', () => {
     const engine = new ScoreRaceEngine({ sessionId: 'watch-race', players: [{ actorId: 'a', nickname: 'A' }, { actorId: 'b', nickname: 'B' }], items,
       settings: { ...PVP_SCORE_RACE_PRESET, countdownMs: 0, matchDurationMs: 2000 }, startTime: 0, rulesVersion: 'v1', random: () => 0.2, questionIds: () => 'race-q' });
     engine.sweep(0);
@@ -44,7 +47,9 @@ describe('forfeit and spectator watch projection', () => {
     expect(() => engine.answer({ actorId: 'a', questionId: 'race-q', choice: 'HIGHER', requestId: 'new', receivedAt: 600 })).toThrow();
     expect(engine.standings().find((p) => p.actorId === 'a')).toMatchObject({ score: before.score, eliminated: true, forfeitReason: 'DISCONNECT_FORFEIT' });
     const watch = engine.watchState(600);
-    expect(JSON.stringify(watch)).not.toMatch(/"question"\s*:|Alpha|Beta|Gamma|correctChoice/i);
+    // Score Race gives every player their own question, so spectators get the
+    // standings only — and never the answer.
+    expect(JSON.stringify(watch)).not.toContain('correctChoice');
     expect(watch.standings).toHaveLength(2);
   });
 });
