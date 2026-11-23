@@ -225,6 +225,7 @@ interface RawCreatorItem {
   name: string;
   value: number;
   displayValue?: string;
+  imageUrl?: string | null;
   sourceLabel: string;
   sourceYear?: number | null;
 }
@@ -240,15 +241,16 @@ interface StoredItem {
   sourceYear: number | null;
 }
 
-/** Normalize one item; `displayValue` defaults to the canonical stored string. */
-function toStoredItem(item: RawCreatorItem, imageUrl: string | null): StoredItem {
+/** Normalize one item; `displayValue` defaults to the canonical stored string.
+ * `fallbackImageUrl` keeps an existing image when the caller omits the field. */
+function toStoredItem(item: RawCreatorItem, fallbackImageUrl: string | null): StoredItem {
   const value = assertValueInRange(normalizeValue(item.value));
   return {
     id: item.id,
     name: item.name,
     value,
     displayValue: item.displayValue ?? value.toFixed(VALUE_SCALE),
-    imageUrl,
+    imageUrl: item.imageUrl !== undefined ? item.imageUrl : fallbackImageUrl,
     attribution: null,
     sourceLabel: item.sourceLabel,
     sourceYear: item.sourceYear ?? null,

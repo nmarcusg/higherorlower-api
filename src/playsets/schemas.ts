@@ -36,6 +36,7 @@ export const CREATOR_PUBLISH_MIN_ITEMS = 5;
 export const CREATOR_ITEM_NAME_MAX = 100;
 export const CREATOR_DISPLAY_VALUE_MAX = 100;
 export const CREATOR_SOURCE_LABEL_MAX = 100;
+export const CREATOR_IMAGE_URL_MAX = 500;
 
 const creatorVisibility = z.enum(['PUBLIC', 'UNLISTED', 'PRIVATE']);
 
@@ -46,19 +47,33 @@ const creatorVisibility = z.enum(['PUBLIC', 'UNLISTED', 'PRIVATE']);
  */
 const creatorItemValue = z.number().finite();
 
+/** Creators supply a hosted https URL; the server stores it verbatim. */
+const creatorImageUrl = z
+  .string()
+  .trim()
+  .max(CREATOR_IMAGE_URL_MAX)
+  .refine((value) => {
+    try {
+      return new URL(value).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Image URL must be an https URL.');
+
 const creatorItemFields = {
   name: z.string().min(1).max(CREATOR_ITEM_NAME_MAX),
   value: creatorItemValue,
   displayValue: z.string().max(CREATOR_DISPLAY_VALUE_MAX).optional(),
+  imageUrl: creatorImageUrl.nullable().optional(),
   sourceLabel: z.string().min(1).max(CREATOR_SOURCE_LABEL_MAX),
   sourceYear: z.number().int().nullable().optional(),
 };
 
-/** Create item: the server owns `id` and `imageUrl`, so both are rejected. */
+/** Create item: the server owns `id`, so it is rejected. */
 export const createCreatorItemSchema = z.object(creatorItemFields).strict();
 
-/** Update item: an optional existing `id` marks a retained item; `imageUrl` is
- * server-owned and rejected. */
+/** Update item: an optional existing `id` marks a retained item; omitting
+ * `imageUrl` keeps the stored one, `null` clears it. */
 export const updateCreatorItemSchema = z
   .object({ ...creatorItemFields, id: z.string().min(1).max(64).optional() })
   .strict();

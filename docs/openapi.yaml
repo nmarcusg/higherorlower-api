@@ -1679,6 +1679,12 @@ components:
         displayValue:
           type: string
           maxLength: 100
+        imageUrl:
+          type: [string, 'null']
+          maxLength: 500
+          description: >-
+            Optional creator-supplied https image URL, stored verbatim and
+            returned in public gameplay payloads.
         sourceLabel:
           type: string
           maxLength: 100
@@ -1701,6 +1707,12 @@ components:
         displayValue:
           type: string
           maxLength: 100
+        imageUrl:
+          type: [string, 'null']
+          maxLength: 500
+          description: >-
+            Optional https image URL. Omit to keep the stored image, send null
+            to clear it.
         sourceLabel:
           type: string
           maxLength: 100

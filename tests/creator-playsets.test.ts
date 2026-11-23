@@ -154,9 +154,17 @@ describe('creator schemas (pure)', () => {
     expect(createCreatorItemSchema.safeParse({ ...baseItem, value: 0 }).success).toBe(true);
   });
 
-  it('rejects server-owned id/imageUrl on create items', () => {
+  it('rejects server-owned id on create items', () => {
     expect(createCreatorItemSchema.safeParse({ ...baseItem, id: 'x' }).success).toBe(false);
-    expect(createCreatorItemSchema.safeParse({ ...baseItem, imageUrl: 'https://x' }).success).toBe(false);
+  });
+
+  it('accepts an optional https imageUrl and rejects other schemes', () => {
+    expect(createCreatorItemSchema.safeParse({ ...baseItem, imageUrl: 'https://cdn.example.com/a.png' }).success).toBe(true);
+    expect(createCreatorItemSchema.safeParse({ ...baseItem, imageUrl: null }).success).toBe(true);
+    expect(createCreatorItemSchema.safeParse({ ...baseItem, imageUrl: 'http://cdn.example.com/a.png' }).success).toBe(false);
+    expect(createCreatorItemSchema.safeParse({ ...baseItem, imageUrl: 'javascript:alert(1)' }).success).toBe(false);
+    expect(createCreatorItemSchema.safeParse({ ...baseItem, imageUrl: 'not-a-url' }).success).toBe(false);
+    expect(createCreatorItemSchema.safeParse({ ...baseItem, imageUrl: `https://x/${'a'.repeat(500)}` }).success).toBe(false);
   });
 
   it('enforces string boundaries on items', () => {
@@ -444,7 +452,7 @@ describe.skipIf(!hasDb)('Owner-scoped creator playset API', () => {
     expect(after?.items.map((i) => i.id).sort()).toEqual(before?.items.map((i) => i.id).sort());
   });
 
-  it('retains stored images for known ids and nulls new items', async () => {
+  it('retains stored images for known ids and stores creator-supplied urls', async () => {
     const set = await createSet({ items: validItems(2) });
     const retainedId = set.items[0].id;
     await prisma.playsetItem.update({
@@ -456,7 +464,8 @@ describe.skipIf(!hasDb)('Owner-scoped creator playset API', () => {
       ...validBody({
         items: [
           { id: retainedId, name: 'Kept', value: 5, sourceLabel: 's' },
-          { name: 'Brand new', value: 6, sourceLabel: 's' },
+          { name: 'Brand new', value: 6, sourceLabel: 's', imageUrl: 'https://img.example/new.png' },
+          { name: 'No image', value: 7, sourceLabel: 's' },
         ],
       }),
       expectedRevision: set.revision,
@@ -464,7 +473,24 @@ describe.skipIf(!hasDb)('Owner-scoped creator playset API', () => {
     expect(res.status).toBe(200);
     const updated = (await res.json()) as CreatorPlaysetResponse;
     expect(updated.items.find((i) => i.id === retainedId)?.imageUrl).toBe('https://img.example/a.png');
-    expect(updated.items.find((i) => i.name === 'Brand new')?.imageUrl).toBeNull();
+    expect(updated.items.find((i) => i.name === 'Brand new')?.imageUrl).toBe('https://img.example/new.png');
+    expect(updated.items.find((i) => i.name === 'No image')?.imageUrl).toBeNull();
+  });
+
+  it('clears a stored image when the creator sends null', async () => {
+    const set = await createSet({
+      items: [{ name: 'With image', value: 5, sourceLabel: 's', imageUrl: 'https://img.example/a.png' }],
+    });
+    expect(set.items[0].imageUrl).toBe('https://img.example/a.png');
+    const res = await updateRequest(set.id, {
+      ...validBody({
+        items: [{ id: set.items[0].id, name: 'With image', value: 5, sourceLabel: 's', imageUrl: null }],
+      }),
+      expectedRevision: set.revision,
+    });
+    expect(res.status).toBe(200);
+    const updated = (await res.json()) as CreatorPlaysetResponse;
+    expect(updated.items[0].imageUrl).toBeNull();
   });
 
   it('rejects duplicate and foreign item ids', async () => {
