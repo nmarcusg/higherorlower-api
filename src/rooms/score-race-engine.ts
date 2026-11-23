@@ -13,11 +13,12 @@ import type { RoomSettings } from './presets';
 
 export interface ScoreRaceQuestionView {
   id: string;
-  left: { id: string; name: string; displayValue: string; imageUrl: string | null };
+  left: { id: string; name: string; displayValue: string; imageUrl: string | null; attribution?: string | null };
   right: {
     id: string;
     name: string;
     imageUrl: string | null;
+    attribution?: string | null;
     displayValue?: string;
     value?: number;
   };
@@ -326,11 +327,13 @@ export class ScoreRaceEngine {
               name: question.left.name,
               displayValue: question.left.displayValue,
               imageUrl: question.left.imageUrl,
+              attribution: question.left.attribution ?? null,
             },
             right: {
               id: question.right.id,
               name: question.right.name,
               imageUrl: question.right.imageUrl,
+              attribution: question.right.attribution ?? null,
               ...(revealed
                 ? { value: question.right.value, displayValue: question.right.displayValue }
                 : {}),

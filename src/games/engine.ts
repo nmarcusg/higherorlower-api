@@ -33,6 +33,7 @@ export interface EngineItem {
   value: number;
   displayValue: string;
   imageUrl: string | null;
+  attribution?: string | null;
   sourceLabel: string;
   sourceYear: number | null;
 }
@@ -62,6 +63,7 @@ export interface PublicLeftItem {
   id: string;
   name: string;
   imageUrl: string | null;
+  attribution?: string | null;
   displayValue: string;
 }
 
@@ -69,6 +71,7 @@ export interface PublicRightItem {
   id: string;
   name: string;
   imageUrl: string | null;
+  attribution?: string | null;
 }
 
 export interface PublicRevealedRightItem extends PublicRightItem {
@@ -547,6 +550,7 @@ export function publicLeft(item: EngineItem): PublicLeftItem {
     id: item.id,
     name: item.name,
     imageUrl: item.imageUrl,
+    attribution: item.attribution ?? null,
     displayValue: item.displayValue,
   };
 }
@@ -556,6 +560,7 @@ export function publicRight(item: EngineItem): PublicRightItem {
     id: item.id,
     name: item.name,
     imageUrl: item.imageUrl,
+    attribution: item.attribution ?? null,
   };
 }
 
@@ -564,6 +569,7 @@ export function publicRevealed(item: EngineItem): PublicRevealedRightItem {
     id: item.id,
     name: item.name,
     imageUrl: item.imageUrl,
+    attribution: item.attribution ?? null,
     displayValue: item.displayValue,
   };
 }

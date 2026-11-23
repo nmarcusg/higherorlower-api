@@ -254,6 +254,7 @@ async function loadStartContent(tx: Tx, playsetId: string, now: number): Promise
     value: Number(item.value),
     displayValue: item.displayValue,
     imageUrl: item.imageUrl,
+    attribution: item.attribution,
     sourceLabel: item.sourceLabel,
     sourceYear: item.sourceYear,
   }));

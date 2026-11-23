@@ -133,6 +133,7 @@ function snapshotItems(snapshot: Prisma.JsonValue): EngineItem[] {
       value: item.value,
       displayValue: item.displayValue,
       imageUrl: typeof item.imageUrl === 'string' ? item.imageUrl : null,
+      attribution: typeof item.attribution === 'string' ? item.attribution : null,
       sourceLabel: typeof item.sourceLabel === 'string' ? item.sourceLabel : undefined,
       sourceYear: typeof item.sourceYear === 'number' ? item.sourceYear : null,
     };

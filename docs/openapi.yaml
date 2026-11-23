@@ -977,13 +977,15 @@ components:
     CategoryPreviewItem:
       type: object
       description: Safe preview only; numeric comparison values are never exposed.
-      required: [id, name, imageUrl, sourceLabel, sourceYear]
+      required: [id, name, imageUrl, attribution, sourceLabel, sourceYear]
       properties:
         id:
           type: string
         name:
           type: string
         imageUrl:
+          type: [string, 'null']
+        attribution:
           type: [string, 'null']
         sourceLabel:
           type: string
@@ -1436,13 +1438,15 @@ components:
 
     PublicLeftItem:
       type: object
-      required: [id, name, imageUrl, displayValue]
+      required: [id, name, imageUrl, attribution, displayValue]
       properties:
         id:
           type: string
         name:
           type: string
         imageUrl:
+          type: [string, 'null']
+        attribution:
           type: [string, 'null']
         displayValue:
           type: string
@@ -1450,7 +1454,7 @@ components:
     PublicRightItem:
       type: object
       description: The hidden value is absent until the reveal.
-      required: [id, name, imageUrl]
+      required: [id, name, imageUrl, attribution]
       properties:
         id:
           type: string
@@ -1458,16 +1462,20 @@ components:
           type: string
         imageUrl:
           type: [string, 'null']
+        attribution:
+          type: [string, 'null']
 
     PublicRevealedRightItem:
       type: object
-      required: [id, name, imageUrl, displayValue]
+      required: [id, name, imageUrl, attribution, displayValue]
       properties:
         id:
           type: string
         name:
           type: string
         imageUrl:
+          type: [string, 'null']
+        attribution:
           type: [string, 'null']
         displayValue:
           type: string
@@ -1606,13 +1614,15 @@ components:
     PlaysetPreviewItem:
       type: object
       description: Preview data only; numeric values are never exposed.
-      required: [id, name, imageUrl, sourceLabel, sourceYear]
+      required: [id, name, imageUrl, attribution, sourceLabel, sourceYear]
       properties:
         id:
           type: string
         name:
           type: string
         imageUrl:
+          type: [string, 'null']
+        attribution:
           type: [string, 'null']
         sourceLabel:
           type: string
@@ -1700,7 +1710,7 @@ components:
     CreatorPlaysetItem:
       type: object
       description: Owner-only item view; includes the numeric value.
-      required: [id, name, value, displayValue, imageUrl, sourceLabel, sourceYear, sortOrder]
+      required: [id, name, value, displayValue, imageUrl, attribution, sourceLabel, sourceYear, sortOrder]
       properties:
         id:
           type: string
@@ -1712,6 +1722,8 @@ components:
         displayValue:
           type: string
         imageUrl:
+          type: [string, 'null']
+        attribution:
           type: [string, 'null']
         sourceLabel:
           type: string

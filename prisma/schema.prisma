@@ -142,6 +142,7 @@ model PlaysetItem {
   value        Decimal @db.Decimal(30, 6)
   displayValue String
   imageUrl     String?
+  attribution  String?
   sourceLabel  String
   sourceYear   Int?
   sortOrder    Int     @default(0)

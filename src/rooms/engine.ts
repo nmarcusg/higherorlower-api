@@ -11,6 +11,7 @@ export interface EngineItem {
   value: number;
   displayValue: string;
   imageUrl: string | null;
+  attribution?: string | null;
   sourceLabel?: string;
   sourceYear?: number | null;
 }
@@ -35,13 +36,14 @@ export interface EngineSettings {
 export interface QuestionView {
   id: string;
   roundNumber: number;
-  left: { id: string; name: string; displayValue: string; imageUrl: string | null };
+  left: { id: string; name: string; displayValue: string; imageUrl: string | null; attribution?: string | null };
   right: {
     id: string;
     name: string;
     displayValue?: string;
     value?: number;
     imageUrl: string | null;
+    attribution?: string | null;
   };
   opensAt: number;
   closesAt: number;
@@ -523,11 +525,13 @@ export class SpeedEngine {
           name: question.left.name,
           displayValue: question.left.displayValue,
           imageUrl: question.left.imageUrl,
+          attribution: question.left.attribution ?? null,
         },
         right: {
           id: question.right.id,
           name: question.right.name,
           imageUrl: question.right.imageUrl,
+          attribution: question.right.attribution ?? null,
           ...(revealed
             ? { value: question.right.value, displayValue: question.right.displayValue }
             : {}),

@@ -110,6 +110,7 @@ export function prepareItems(items: ProviderItem[], maxItems: number, minItems =
       value,
       displayValue: item.displayValue.trim() || String(value),
       imageUrl: item.imageUrl ?? null,
+      attribution: item.attribution?.trim() || null,
       sourceLabel,
       sourceYear,
     });
@@ -250,6 +251,7 @@ async function refreshOne(
           value: item.value,
           displayValue: item.displayValue,
           imageUrl: item.imageUrl,
+          attribution: item.attribution,
           sourceLabel: item.sourceLabel,
           sourceYear: item.sourceYear,
           sortOrder: index,

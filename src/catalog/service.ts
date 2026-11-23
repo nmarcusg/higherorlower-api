@@ -19,6 +19,7 @@ export interface CategoryPreviewItem {
   id: string;
   name: string;
   imageUrl: string | null;
+  attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
 }
@@ -103,6 +104,7 @@ interface LinkedPlayset {
     id: string;
     name: string;
     imageUrl: string | null;
+    attribution: string | null;
     sourceLabel: string;
     sourceYear: number | null;
     value: unknown;
@@ -203,6 +205,7 @@ async function buildDetails(
               id: true,
               name: true,
               imageUrl: true,
+              attribution: true,
               sourceLabel: true,
               sourceYear: true,
               value: true,
@@ -255,6 +258,7 @@ async function buildDetails(
         id: item.id,
         name: item.name,
         imageUrl: item.imageUrl,
+        attribution: item.attribution,
         sourceLabel: item.sourceLabel,
         sourceYear: item.sourceYear,
       })),

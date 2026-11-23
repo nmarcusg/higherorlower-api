@@ -31,6 +31,7 @@ export interface PlaysetPreviewItem {
   id: string;
   name: string;
   imageUrl: string | null;
+  attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
 }
@@ -129,6 +130,7 @@ export async function getPublishedPlayset(
       id: item.id,
       name: item.name,
       imageUrl: item.imageUrl,
+      attribution: item.attribution,
       sourceLabel: item.sourceLabel,
       sourceYear: item.sourceYear,
     })),
@@ -173,6 +175,7 @@ export async function loadSessionContent(
         value: Number(item.value),
         displayValue: item.displayValue,
         imageUrl: item.imageUrl,
+        attribution: item.attribution,
         sourceLabel: item.sourceLabel,
         sourceYear: item.sourceYear,
       })),
@@ -232,6 +235,7 @@ interface StoredItem {
   value: Prisma.Decimal;
   displayValue: string;
   imageUrl: string | null;
+  attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
 }
@@ -245,6 +249,7 @@ function toStoredItem(item: RawCreatorItem, imageUrl: string | null): StoredItem
     value,
     displayValue: item.displayValue ?? value.toFixed(VALUE_SCALE),
     imageUrl,
+    attribution: null,
     sourceLabel: item.sourceLabel,
     sourceYear: item.sourceYear ?? null,
   };
@@ -256,6 +261,7 @@ interface CreatorItemRow {
   value: Prisma.Decimal;
   displayValue: string;
   imageUrl: string | null;
+  attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
   sortOrder: number;
@@ -282,6 +288,7 @@ export interface CreatorPlaysetItem {
   value: number;
   displayValue: string;
   imageUrl: string | null;
+  attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
   sortOrder: number;
@@ -335,6 +342,7 @@ function toCreatorDetail(row: CreatorPlaysetRow): CreatorPlaysetDetail {
       value: Number(item.value),
       displayValue: item.displayValue,
       imageUrl: item.imageUrl,
+      attribution: item.attribution,
       sourceLabel: item.sourceLabel,
       sourceYear: item.sourceYear,
       sortOrder: item.sortOrder,
@@ -406,6 +414,7 @@ export async function createCreatorPlayset(
           value: item.value,
           displayValue: item.displayValue,
           imageUrl: item.imageUrl,
+          attribution: item.attribution,
           sourceLabel: item.sourceLabel,
           sourceYear: item.sourceYear,
           sortOrder: index,
@@ -429,7 +438,7 @@ export async function updateCreatorPlayset(
 ): Promise<CreatorPlaysetDetail> {
   const existing = await prisma.playset.findFirst({
     where: { id, creatorId },
-    include: { items: { select: { id: true, imageUrl: true } } },
+    include: { items: { select: { id: true, imageUrl: true, attribution: true } } },
   });
   if (!existing) throw ApiError.notFound('Playset not found.');
   if (existing.status === 'ARCHIVED') {
@@ -437,6 +446,7 @@ export async function updateCreatorPlayset(
   }
 
   const retainedImage = new Map(existing.items.map((item) => [item.id, item.imageUrl]));
+  const retainedAttribution = new Map(existing.items.map((item) => [item.id, item.attribution]));
   const seen = new Set<string>();
   const items = input.items.map((item) => {
     if (item.id !== undefined) {
@@ -449,7 +459,7 @@ export async function updateCreatorPlayset(
       }
     }
     const imageUrl = item.id !== undefined ? retainedImage.get(item.id) ?? null : null;
-    return toStoredItem(item, imageUrl);
+    return { ...toStoredItem(item, imageUrl), attribution: item.id !== undefined ? retainedAttribution.get(item.id) ?? null : null };
   });
 
   await prisma.$transaction(async (tx) => {
@@ -479,6 +489,7 @@ export async function updateCreatorPlayset(
           value: item.value,
           displayValue: item.displayValue,
           imageUrl: item.imageUrl,
+          attribution: item.attribution,
           sourceLabel: item.sourceLabel,
           sourceYear: item.sourceYear,
           sortOrder: index,

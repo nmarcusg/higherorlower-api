@@ -335,7 +335,8 @@ describe('provider adapters', () => {
     const counts = await buildProviderDataset('music-album-count', context(noNetwork));
     const dates = await buildProviderDataset('music-album-release-date', context(noNetwork));
     expect(counts.collectedAt).toBe('2026-10-14T18:36:49.393Z');
-    expect(counts.items.every((item) => item.imageUrl === null)).toBe(true);
+    expect(counts.items.some((item) => item.imageUrl?.startsWith('https://commons.wikimedia.org/wiki/Special:FilePath/'))).toBe(true);
+    expect(counts.items.every((item) => item.imageUrl === null || (typeof item.attribution === 'string' && item.attribution.length > 0))).toBe(true);
     expect(dates.items.every((item) => epochDays(item.displayValue) === item.value)).toBe(true);
     expect(dates.collectedAt).toBe('2026-10-15T04:14:58.452Z');
   });

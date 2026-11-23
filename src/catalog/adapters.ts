@@ -21,6 +21,7 @@ export interface ProviderItem {
   value: number;
   displayValue: string;
   imageUrl: string | null;
+  attribution?: string | null;
   sourceLabel: string;
   sourceYear: number | null;
 }
@@ -452,11 +453,15 @@ function buildMusicSnapshot(categoryId: 'music-album-count' | 'music-album-relea
     const date = categoryId === 'music-album-release-date' ? releaseDate(row.displayValue) : null;
     const value = categoryId === 'music-album-release-date' ? (date ? epochDays(date) : null) : row.value;
     if (!row.name || value === null || !Number.isFinite(value)) continue;
-    // Album-count snapshots include Commons artwork with per-file credits, but
-    // the persisted game-item/API contract cannot expose that attribution yet.
-    // Keep those images out of public gameplay until the attribution field is
-    // carried end-to-end.
-    items.push({ name: row.name, value, displayValue: row.displayValue, imageUrl: categoryId === 'music-album-count' ? null : row.imageUrl || null, sourceLabel: `MusicBrainz snapshot ${snapshot.generatedAt.slice(0, 10)}`, sourceYear: yearOf(date) });
+    const attribution = categoryId === 'music-album-count'
+      ? (row as typeof row & { attribution?: string | null }).attribution?.trim() || null
+      : null;
+    // Only emit Commons imagery whose reviewed record also has displayable
+    // credit. The remaining metric rows stay playable with the card fallback.
+    const imageUrl = categoryId === 'music-album-count' && !attribution
+      ? null
+      : row.imageUrl || null;
+    items.push({ name: row.name, value, displayValue: row.displayValue, imageUrl, attribution, sourceLabel: `MusicBrainz snapshot ${snapshot.generatedAt.slice(0, 10)}`, sourceYear: yearOf(date) });
     if (items.length >= ctx.maxItems) break;
   }
   return { ...datasetFor(categoryId, items), collectedAt: snapshot.generatedAt };

@@ -64,6 +64,16 @@ function newEngine(mode: 'CLASSIC' | 'TIME_ATTACK', items: EngineItem[], startTi
 }
 
 describe('Classic solo', () => {
+  it('carries image attribution through public question states', () => {
+    const items = makeItems();
+    items[0]!.imageUrl = 'https://commons.wikimedia.org/example.jpg';
+    items[0]!.attribution = 'Photographer · CC BY-SA 4.0';
+    const engine = newEngine('CLASSIC', items);
+    const state = engine.publicState(0);
+    const shown = [state.left, state.right];
+    expect(shown.some((item) => item?.attribution === 'Photographer · CC BY-SA 4.0')).toBe(true);
+  });
+
   it('starts at score 0 with an active question', () => {
     const items = makeItems();
     const engine = newEngine('CLASSIC', items);
