@@ -20,6 +20,10 @@ const MAX_CODE_ATTEMPTS = 6;
 
 export type RoomStatus = 'LOBBY' | 'RUNNING' | 'FINALIZING' | 'CANCELLED' | 'FINISHED';
 
+export function isForfeitedReason(reason: string | null | undefined): boolean {
+  return reason === 'DISCONNECT_FORFEIT' || reason === 'MATCH_LEFT';
+}
+
 export interface RoomPlayerView {
   actorId: string;
   nickname: string;
@@ -44,7 +48,15 @@ export interface RoomStateView {
   rulesVersion: string;
   playsetId: string;
   hostActorId: string;
-  you: { actorId: string; nickname: string; isHost: boolean; role: 'PLAYER' | 'SPECTATOR' };
+  you: {
+    actorId: string;
+    nickname: string;
+    isHost: boolean;
+    role: 'PLAYER' | 'SPECTATOR';
+    eliminated?: boolean;
+    forfeited?: boolean;
+    forfeitReason?: string | null;
+  };
   players: RoomPlayerView[];
   capacity: { minPlayers: number; maxPlayers: number; current: number };
   settings: RoomSettings;
@@ -190,6 +202,9 @@ function buildState(
       nickname: membership.nickname,
       isHost: membership.role === 'PLAYER' && membership.actorId === session.hostActorId,
       role: membership.role,
+      eliminated: membership.eliminated,
+      forfeited: isForfeitedReason(membership.eliminationReason),
+      forfeitReason: membership.eliminationReason,
     },
     players,
     capacity: {
@@ -731,6 +746,99 @@ export async function leaveRoom(
   return { sessionId, status: 'LEFT', ...result };
 }
 
+/**
+ * Forfeit the active match while keeping the player in the room for the next match.
+ * If the departing player is the host, transfer host privilege to another active
+ * player so the match continues running without them.
+ */
+export async function leaveMatch(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  now: number = Date.now(),
+): Promise<{
+  sessionId: string;
+  status: 'LEFT_MATCH';
+  roomStatus: RoomStatus;
+  actorId: string;
+  wasHost: boolean;
+  hostActorId: string;
+  hostTransferredTo: string | null;
+}> {
+  const result = await prisma.$transaction(async (tx) => {
+    if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+    const session = await tx.gameSession.findUnique({
+      where: { id: sessionId },
+      include: { results: true },
+    });
+    if (!session || session.kind !== 'ROOM') throw ApiError.notFound('Room not found.');
+    const membership = session.results.find((entry) => entry.tokenHash === tokenHash);
+    if (!membership) throw ApiError.forbidden('This game token does not belong to this room.');
+    if (membership.credentialExpiresAt.getTime() <= now) {
+      throw ApiError.unauthorized('This game token has expired or was revoked.');
+    }
+    if (membership.status !== 'ACTIVE') {
+      throw ApiError.forbidden('This participant is no longer active in the room.');
+    }
+    if (membership.role !== 'PLAYER') {
+      throw ApiError.forbidden('Spectators are not participating in the match.');
+    }
+    if (session.status !== 'RUNNING') {
+      throw ApiError.conflict('This match is not currently running.', 'ROOM_NOT_RUNNING');
+    }
+
+    const wasHost = session.hostActorId === membership.actorId;
+    let hostActorId = session.hostActorId;
+    let hostTransferredTo: string | null = null;
+
+    if (!isForfeitedReason(membership.eliminationReason)) {
+      await tx.gameResult.update({
+        where: { id: membership.id },
+        data: {
+          eliminated: true,
+          eliminationReason: 'MATCH_LEFT',
+        },
+      });
+    }
+
+    if (wasHost) {
+      const otherPlayers = session.results
+        .filter(
+          (entry) =>
+            entry.role === 'PLAYER' &&
+            entry.status === 'ACTIVE' &&
+            entry.actorId !== membership.actorId &&
+            entry.credentialExpiresAt.getTime() > now,
+        )
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId));
+      const successor =
+        otherPlayers.find((entry) => !entry.eliminated && !isForfeitedReason(entry.eliminationReason)) ??
+        otherPlayers[0];
+      if (successor) {
+        await tx.gameSession.update({
+          where: { id: sessionId },
+          data: {
+            hostActorId: successor.actorId,
+            hostTokenHash: successor.tokenHash,
+          },
+        });
+        hostActorId = successor.actorId;
+        hostTransferredTo = successor.actorId;
+      }
+    }
+
+    return {
+      roomStatus: session.status as RoomStatus,
+      actorId: membership.actorId,
+      wasHost,
+      hostActorId,
+      hostTransferredTo,
+    };
+  });
+
+  return { sessionId, status: 'LEFT_MATCH', ...result };
+}
+
 export async function kickPlayer(
   prisma: PrismaClient,
   sessionId: string,
@@ -862,7 +970,7 @@ export async function recordDisconnect(
     if (!(await lockSessionById(tx, sessionId))) return null;
     const session = await tx.gameSession.findUnique({ where: { id: sessionId }, select: { status: true } });
     if (session?.status !== 'RUNNING') return null;
-    const eligibleReason = { OR: [{ eliminationReason: null }, { eliminationReason: { not: 'DISCONNECT_FORFEIT' } }] };
+    const eligibleReason = { OR: [{ eliminationReason: null }, { eliminationReason: { notIn: ['DISCONNECT_FORFEIT', 'MATCH_LEFT'] } }] };
     const result = await tx.gameResult.findFirst({ where: { sessionId, actorId, role: 'PLAYER', status: 'ACTIVE', ...eligibleReason }, select: { disconnectCount: true } });
     if (!result) return null;
     const updated = await tx.gameResult.updateMany({
@@ -885,7 +993,7 @@ export async function markDisconnectForfeit(
     const session = await tx.gameSession.findUnique({ where: { id: sessionId }, select: { status: true } });
     if (session?.status !== 'RUNNING') return false;
     const updated = await tx.gameResult.updateMany({
-      where: { sessionId, actorId, role: 'PLAYER', status: 'ACTIVE', OR: [{ eliminationReason: null }, { eliminationReason: { not: 'DISCONNECT_FORFEIT' } }] },
+      where: { sessionId, actorId, role: 'PLAYER', status: 'ACTIVE', OR: [{ eliminationReason: null }, { eliminationReason: { notIn: ['DISCONNECT_FORFEIT', 'MATCH_LEFT'] } }] },
       data: { eliminated: true, eliminationReason: 'DISCONNECT_FORFEIT' },
     });
     return updated.count > 0;

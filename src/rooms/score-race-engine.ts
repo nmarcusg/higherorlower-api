@@ -187,6 +187,22 @@ export class ScoreRaceEngine {
     this.stateVersionValue += 1;
   }
 
+  /** Finish early when every player in the race has forfeited or been eliminated. */
+  finishWhenAllEliminated(at: number): EngineEvent[] {
+    if (this.phaseValue === 'FINISHED') return [];
+    const players = [...this.players.values()];
+    if (players.length === 0 || players.some((player) => !player.eliminated)) return [];
+    this.phaseValue = 'FINISHED';
+    this.finishedAtValue = at;
+    for (const player of players) {
+      player.question = null;
+      player.feedbackUntil = null;
+    }
+    this.cachedStandings = null;
+    this.stateVersionValue += 1;
+    return [{ type: 'FINISHED', stateVersion: this.stateVersionValue }];
+  }
+
   watchState(now: number) {
     return { sessionId: this.sessionId, mode: this.mode, rulesVersion: this.rulesVersion,
       status: this.phaseValue === 'FINISHED' ? 'FINISHED' as const : 'RUNNING' as const,

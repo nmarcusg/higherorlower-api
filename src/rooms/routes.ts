@@ -18,6 +18,7 @@ import {
   getRoomState,
   joinRoom,
   kickPlayer,
+  leaveMatch,
   leaveRoom,
   startRoom,
   updateRoomSettings,
@@ -190,6 +191,23 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
           roomRuntime?.disconnectActor(id, result.actorId);
           if (result.roomStatus === 'LOBBY') await roomRuntime?.notifyLobbyChanged(id);
         }
+        res.json(result);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:id/leave-match',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        const tokenHash = tokenHashOf(res);
+        const result = await leaveMatch(prisma, id, tokenHash);
+        await roomRuntime?.leaveMatchActor(id, result.actorId, result.hostActorId);
         res.json(result);
       } catch (err) {
         next(err);

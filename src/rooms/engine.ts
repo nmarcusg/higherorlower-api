@@ -558,6 +558,16 @@ export class SpeedEngine {
     return events;
   }
 
+  /** Finish early when every player in the match has forfeited or been eliminated. */
+  finishWhenAllEliminated(at: number): EngineEvent[] {
+    if (this.phaseValue === 'FINISHED') return [];
+    const players = [...this.players.values()];
+    if (players.length === 0 || players.some((player) => !player.eliminated)) return [];
+    const events: EngineEvent[] = [];
+    this.finish(at, events);
+    return events;
+  }
+
   stateFor(actorId: string, now: number): EnginePublicState {
     const player = this.players.get(actorId);
     if (!player) {
