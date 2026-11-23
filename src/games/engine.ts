@@ -550,7 +550,7 @@ export function publicLeft(item: EngineItem): PublicLeftItem {
     id: item.id,
     name: item.name,
     imageUrl: item.imageUrl,
-    attribution: item.attribution ?? null,
+    ...(item.attribution ? { attribution: item.attribution } : {}),
     displayValue: item.displayValue,
   };
 }
@@ -560,7 +560,7 @@ export function publicRight(item: EngineItem): PublicRightItem {
     id: item.id,
     name: item.name,
     imageUrl: item.imageUrl,
-    attribution: item.attribution ?? null,
+    ...(item.attribution ? { attribution: item.attribution } : {}),
   };
 }
 
@@ -569,7 +569,7 @@ export function publicRevealed(item: EngineItem): PublicRevealedRightItem {
     id: item.id,
     name: item.name,
     imageUrl: item.imageUrl,
-    attribution: item.attribution ?? null,
+    ...(item.attribution ? { attribution: item.attribution } : {}),
     displayValue: item.displayValue,
   };
 }

@@ -74,6 +74,14 @@ describe('Classic solo', () => {
     expect(shown.some((item) => item?.attribution === 'Photographer · CC BY-SA 4.0')).toBe(true);
   });
 
+  it('omits attribution from public items when the source has none', () => {
+    const engine = newEngine('CLASSIC', makeItems());
+    const state = engine.publicState(0);
+
+    expect(state.left).not.toHaveProperty('attribution');
+    expect(state.right).not.toHaveProperty('attribution');
+  });
+
   it('starts at score 0 with an active question', () => {
     const items = makeItems();
     const engine = newEngine('CLASSIC', items);
