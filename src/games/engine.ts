@@ -6,6 +6,8 @@
  * time) so the engine can be driven deterministically by a fake clock in tests.
  */
 
+import { sizedImageUrl } from '../catalog/image-url';
+
 export type GameMode = 'CLASSIC' | 'TIME_ATTACK';
 export type Choice = 'HIGHER' | 'LOWER';
 export type EnginePhase = 'AWAITING_ANSWER' | 'REVEAL' | 'FINISHED';
@@ -549,7 +551,7 @@ export function publicLeft(item: EngineItem): PublicLeftItem {
   return {
     id: item.id,
     name: item.name,
-    imageUrl: item.imageUrl,
+    imageUrl: sizedImageUrl(item.imageUrl),
     ...(item.attribution ? { attribution: item.attribution } : {}),
     displayValue: item.displayValue,
   };
@@ -559,7 +561,7 @@ export function publicRight(item: EngineItem): PublicRightItem {
   return {
     id: item.id,
     name: item.name,
-    imageUrl: item.imageUrl,
+    imageUrl: sizedImageUrl(item.imageUrl),
     ...(item.attribution ? { attribution: item.attribution } : {}),
   };
 }
@@ -568,7 +570,7 @@ export function publicRevealed(item: EngineItem): PublicRevealedRightItem {
   return {
     id: item.id,
     name: item.name,
-    imageUrl: item.imageUrl,
+    imageUrl: sizedImageUrl(item.imageUrl),
     ...(item.attribution ? { attribution: item.attribution } : {}),
     displayValue: item.displayValue,
   };

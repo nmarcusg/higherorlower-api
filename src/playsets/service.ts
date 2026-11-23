@@ -1,4 +1,5 @@
 import { isPlaysetFresh, freshnessDefinitionForPlayset } from '../catalog/freshness';
+import { sizedImageUrl } from '../catalog/image-url';
 import { randomUUID } from 'node:crypto';
 import {
   Prisma,
@@ -129,7 +130,7 @@ export async function getPublishedPlayset(
     items: row.items.map((item) => ({
       id: item.id,
       name: item.name,
-      imageUrl: item.imageUrl,
+      imageUrl: sizedImageUrl(item.imageUrl),
       attribution: item.attribution,
       sourceLabel: item.sourceLabel,
       sourceYear: item.sourceYear,
@@ -174,7 +175,7 @@ export async function loadSessionContent(
         name: item.name,
         value: Number(item.value),
         displayValue: item.displayValue,
-        imageUrl: item.imageUrl,
+        imageUrl: sizedImageUrl(item.imageUrl),
         attribution: item.attribution,
         sourceLabel: item.sourceLabel,
         sourceYear: item.sourceYear,

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-08T09:34:05.211Z",
+  "generatedAt": "2026-11-23T06:09:34.902Z",
   "source": "Twitch Helix Get Users; ownerApproved roster only",
   "endpoint": "https://api.twitch.tv/helix/users",
   "requestCap": 100,
@@ -14,6 +14,10 @@
       "displayName": "Ache",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/493f45b3-d34c-49e9-a624-d0c2bc631498-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "adinross": {
+      "login": "adinross",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/10c197cb-295f-4d40-8a6c-26a0a5da22ee-profile_image-300x300.png"
     },
     "admiralbulldog": {
       "userId": "30816637",
@@ -35,6 +39,10 @@
       "displayName": "夢野あかり",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/d92ee667-de20-403c-9871-718c8887098c-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "alanzoka": {
+      "login": "alanzoka",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/64d44235-1dee-4bca-95da-bee1ee96eea3-profile_image-300x300.png"
     },
     "alohadancetv": {
       "userId": "46571894",
@@ -64,12 +72,20 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/48aad627-8bb3-42a3-9e7b-78c71f14fb1a-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
     },
+    "amouranth": {
+      "login": "amouranth",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/7f349bf3-ada7-4486-a0f1-a6e055b68fca-profile_image-300x300.png"
+    },
     "areslps": {
       "userId": "48245475",
       "login": "areslps",
       "displayName": "AresLPs",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/39b0070f-7e79-4391-8c81-eb5bb792f0e6-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "arigameplays": {
+      "login": "arigameplays",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/5620fe1e-c3c6-4489-9fe2-6b48a0fb09e4-profile_image-300x300.png"
     },
     "arky": {
       "userId": "100869214",
@@ -91,6 +107,10 @@
       "displayName": "あっさりしょこー",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/2317edf4-3b28-4854-a698-f8ba84243ea2-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "auronplay": {
+      "login": "auronplay",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/1165c917-6c34-4179-8d24-8667f59eb179-profile_image-300x300.png"
     },
     "batora324": {
       "userId": "93828097",
@@ -134,12 +154,24 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/39da49ae-e57f-4fc2-b781-6371440847eb-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
     },
+    "bugha": {
+      "login": "bugha",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/f7d41bcc-5e5c-48b1-a2fd-a963c45b66a1-profile_image-300x300.jpeg"
+    },
+    "buster": {
+      "login": "buster",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/8de8ddd2-eccd-427f-852c-0c8e3d34846c-profile_image-300x300.png"
+    },
     "bysl4m": {
       "userId": "38759871",
       "login": "bysl4m",
       "displayName": "bySL4M",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/aebf02e9-bede-4b89-9e06-0210a0c98b68-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "caseoh_": {
+      "login": "caseoh_",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/ef28ba12-c8ed-46d4-838b-a4c95ef5b469-profile_image-300x300.png"
     },
     "ceros127": {
       "userId": "40211539",
@@ -168,6 +200,10 @@
       "displayName": "ClioAite",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/20346730-4353-447f-b028-494752aad43b-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "clix": {
+      "login": "clix",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/f700cd74-e74c-42a4-ba5b-18efb486eb92-profile_image-300x300.png"
     },
     "clutch_fii": {
       "userId": "169539617",
@@ -225,6 +261,10 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/ba5e4714-b7dd-43f5-9c62-df0c91647482-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "dakotaz": {
+      "login": "dakotaz",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/2f86ddaa-9a45-4c04-868e-cd49261fcb4d-profile_image-300x300.png"
+    },
     "dheylo": {
       "userId": "29530640",
       "login": "dheylo",
@@ -273,6 +313,10 @@
       "displayName": "elBokeron",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/d4262486-f631-416f-8e60-7e7e921b6d8f-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "elmariana": {
+      "login": "elmariana",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/0107210e-a98c-409d-92a6-1caf70bb3953-profile_image-300x300.png"
     },
     "entych": {
       "userId": "69600926",
@@ -337,6 +381,10 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/2ad0d88c-59ad-4e71-a4ae-d0d8c9380f01-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "fortnite": {
+      "login": "fortnite",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/ac60a945-55f0-498a-9230-3e780994ed27-profile_image-300x300.png"
+    },
     "fps_shaka": {
       "userId": "49207184",
       "login": "fps_shaka",
@@ -350,6 +398,10 @@
       "displayName": "Fruktozka",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/8e182135-9555-4543-985d-1d00329491f6-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "georgenotfound": {
+      "login": "georgenotfound",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/ff238566-dc40-4849-8f80-8fbbcfaabbc9-profile_image-300x300.png"
     },
     "gerardromero": {
       "userId": "605221125",
@@ -378,6 +430,10 @@
       "displayName": "ごっちゃんマイキー",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/3bfcebed-d50d-42c0-8846-084da38eff01-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "gotaga": {
+      "login": "gotaga",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/69e324f6-fc7d-4131-89ed-227a955637cf-profile_image-300x300.png"
     },
     "greentea": {
       "userId": "29528480",
@@ -428,6 +484,10 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/9c6334ab-3aa5-43b5-9668-8260bcbd799e-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
     },
+    "ibai": {
+      "login": "ibai",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/574228be-01ef-4eab-bc0e-a4f6b68bedba-profile_image-300x300.png"
+    },
     "iceicell": {
       "userId": "434276417",
       "login": "iceicell",
@@ -441,6 +501,10 @@
       "displayName": "iLame",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/ce8be9fe-c33d-412e-aea6-98497a74390b-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "illojuan": {
+      "login": "illojuan",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/43bec3fa-0027-4d4f-91ce-f3ebc1ec264d-profile_image-300x300.png"
     },
     "indegnasen0706": {
       "userId": "813704147",
@@ -462,6 +526,10 @@
       "displayName": "iseedeadp3ople",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/f1c95406-b9d3-4cbf-a06e-a516c3d3a297-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "ishowspeed": {
+      "login": "ishowspeed",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/46a38d3a-a39c-4c43-ac12-c331b1c469c2-profile_image-300x300.png"
     },
     "itsassitv": {
       "userId": "406995218",
@@ -540,6 +608,10 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/2ced2d66-5a64-4ab5-ac16-9182e0c9e2f9-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "juansguarnizo": {
+      "login": "juansguarnizo",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/c52f1f40-23ee-49b0-8589-71783ef72e7e-profile_image-300x300.png"
+    },
     "juice": {
       "userId": "65411398",
       "login": "juice",
@@ -554,12 +626,20 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/284ff7cd-3d60-4446-ac5c-3e3fee3bc262-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "jynxzi": {
+      "login": "jynxzi",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/645d98a0-a2eb-48a3-b687-cfbc55243e4a-profile_image-300x300.png"
+    },
     "k4sen": {
       "userId": "44525650",
       "login": "k4sen",
       "displayName": "k4sen",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/794e906d-64d7-41ab-bb89-8fb159e4124b-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "kaicenat": {
+      "login": "kaicenat",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/bf6a04cf-3f44-4986-8eed-5c36bfad542b-profile_image-300x300.png"
     },
     "kanegon1": {
       "userId": "73569767",
@@ -722,6 +802,10 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/7dd32a9f-d37d-46c6-9ed9-e25a50682961-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
     },
+    "loltyler1": {
+      "login": "loltyler1",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/f3591dbe4ee3d94b-profile_image-300x300.png"
+    },
     "m0xyy": {
       "userId": "69012069",
       "login": "m0xyy",
@@ -834,12 +918,24 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/a0ae01aa-f565-4867-91bf-aa667a1334af-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "moistcr1tikal": {
+      "login": "moistcr1tikal",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/df6f775d-8794-4cbe-aa85-dbdc72975696-profile_image-300x300.png"
+    },
     "montanablack88": {
       "userId": "45044816",
       "login": "montanablack88",
       "displayName": "MontanaBlack88",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/6f36c08a-6f7d-40f1-a9e8-12eee2ff0f93-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "mrsavage": {
+      "login": "mrsavage",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/025e54aa-7208-4a9a-98c6-37e09edf7f39-profile_image-300x300.png"
+    },
+    "myth": {
+      "login": "myth",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/4334880b-4016-4106-bcb9-5626b0ec8d0b-profile_image-300x300.png"
     },
     "nacho_dayo": {
       "userId": "190110029",
@@ -875,6 +971,18 @@
       "displayName": "捏捏寧寧",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/3970c6db-3f10-4a25-bae6-d473970dcb10-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "nickeh30": {
+      "login": "nickeh30",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/c3a2d34f-a063-45f1-b857-c33788527c83-profile_image-300x300.png"
+    },
+    "nickmercs": {
+      "login": "nickmercs",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/b04e20be-6c0b-4379-b163-7f9a928e03f0-profile_image-300x300.png"
+    },
+    "ninja": {
+      "login": "ninja",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/90d40495-f467-4911-9035-72d8d10a49c5-profile_image-300x300.png"
     },
     "nisqyy": {
       "userId": "84539108",
@@ -967,12 +1075,24 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/da9aacab-5583-45d2-bb30-7dca4b95094f-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "pokimane": {
+      "login": "pokimane",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/912232e8-9e53-4fb7-aac4-14aed07869ca-profile_image-300x300.png"
+    },
     "psp1g": {
       "userId": "104391402",
       "login": "psp1g",
       "displayName": "PSP1G",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/d704ef1e-7b2f-4ddd-abdf-00de8b83b793-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "quackity": {
+      "login": "quackity",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/4c2864d1-2739-4e10-ac60-7f74f30feef4-profile_image-300x300.png"
+    },
+    "quackitytoo": {
+      "login": "quackitytoo",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/e4b8f0d6-91ed-4233-b923-aae2c9269992-profile_image-300x300.png"
     },
     "rdulive": {
       "userId": "59965916",
@@ -981,12 +1101,28 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/0b015a3c-513c-4e6f-b1e4-687fdfaa4138-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "riotgames": {
+      "login": "riotgames",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/35b02a12-d516-499e-90f8-7899f136fa18-profile_image-300x300.png"
+    },
+    "rivers_gg": {
+      "login": "rivers_gg",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/10e9e873-20c9-435f-9894-7689ff5d2b1a-profile_image-300x300.png"
+    },
+    "rocketleague": {
+      "login": "rocketleague",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/e4def8fd-3454-4697-b0ea-d07c750afa10-profile_image-300x300.png"
+    },
     "rtparenacs": {
       "userId": "122208625",
       "login": "rtparenacs",
       "displayName": "RTPArenaCS",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/c9d21eb4-f503-40fd-b863-8f60faaeeee1-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "rubius": {
+      "login": "rubius",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/a2592e98-5ba6-4c9a-9d9e-cf036d6f64c2-profile_image-300x300.jpg"
     },
     "rumathra": {
       "userId": "41567638",
@@ -1037,6 +1173,10 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/shlorox-profile_image-4be72b9009ae00a8-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
     },
+    "shroud": {
+      "login": "shroud",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/c754eebf-745b-4e0a-814a-10bcaecaabbc-profile_image-300x300.png"
+    },
     "shuteye_orange": {
       "userId": "25202416",
       "login": "shuteye_orange",
@@ -1058,12 +1198,20 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/6cf5c0a9-24f3-4e63-8433-022ef586e279-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
     },
+    "slakuntv": {
+      "login": "slakuntv",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/11c01ee2-aed1-434a-be7e-3db0267f3063-profile_image-300x300.png"
+    },
     "slayproxx": {
       "userId": "57361005",
       "login": "slayproxx",
       "displayName": "Slayproxx",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/877af8a7-e557-4ab2-bc0f-00b5f772d698-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "sodapoppin": {
+      "login": "sodapoppin",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/fc7b15b2-e400-4e74-8c8b-2ad3725e5770-profile_image-300x300.png"
     },
     "solaryhs": {
       "userId": "416031592",
@@ -1078,6 +1226,14 @@
       "displayName": "SovietWomble",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/sovietwomble-profile_image-03dc5cfecd429f93-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "squeezie": {
+      "login": "squeezie",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/1939615e-a34d-4fab-a035-8c3d8ffae278-profile_image-300x300.png"
+    },
+    "stableronaldo": {
+      "login": "stableronaldo",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/020d2ed3-c2f2-4d33-805f-92cf966a9c43-profile_image-300x300.png"
     },
     "steel": {
       "userId": "195675197",
@@ -1128,6 +1284,10 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/85886b58-361a-4a74-80cd-a57fe3caa9ad-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "summit1g": {
+      "login": "summit1g",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/99aa4739-21d6-40af-86ae-4b4d3457fce4-profile_image-300x300.png"
+    },
     "sunglitters": {
       "userId": "98916815",
       "login": "sunglitters",
@@ -1149,12 +1309,24 @@
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/f1e8adff-7097-4513-ab5c-e6f0f4ca44d2-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
     },
+    "sypherpk": {
+      "login": "sypherpk",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/75260307-584a-4eb7-99ba-d2708d27795e-profile_image-300x300.png"
+    },
     "takayaspecial": {
       "userId": "93305727",
       "login": "takayaspecial",
       "displayName": "たかやスペシャル",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/9b1c0065-fd51-4752-b748-c8c175e779ba-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "tenz": {
+      "login": "tenz",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/dfb5c790-5ea6-4543-bc2b-0f5f79b1f959-profile_image-300x300.png"
+    },
+    "tfue": {
+      "login": "tfue",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/f65f290a-d37e-4c33-bc74-de6049eddf55-profile_image-300x300.png"
     },
     "theboxlily": {
       "userId": "906723758",
@@ -1169,6 +1341,14 @@
       "displayName": "TheBurntPeanut_247",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/53e6d242-7fc2-494e-9cc9-417fe7453a9e-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.724Z"
+    },
+    "thegrefg": {
+      "login": "thegrefg",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/6422fac8-0c24-4369-b276-c5835a427a38-profile_image-300x300.png"
+    },
+    "timthetatman": {
+      "login": "timthetatman",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/7dcd89d5-6700-4b05-b9c9-c7dac61c32db-profile_image-300x300.png"
     },
     "titiseadmin": {
       "userId": "400123822",
@@ -1211,6 +1391,14 @@
       "displayName": "TrU3Ta1ent",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/29b65717-1912-4b3a-b6da-0c54455e2044-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "tubbo": {
+      "login": "tubbo",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/003eb376-c7e5-44f4-9d72-064932c0d235-profile_image-300x300.png"
+    },
+    "valorant": {
+      "login": "valorant",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/7fbb949e-fb09-46db-87df-5e757af9f060-profile_image-300x300.png"
     },
     "vau0307": {
       "userId": "1327820963",
@@ -1302,6 +1490,10 @@
       "displayName": "x9nium",
       "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/e5ae36e5-f887-4601-9481-8863cc387a59-profile_image-300x300.png",
       "verifiedAt": "2026-11-08T09:34:04.976Z"
+    },
+    "xqc": {
+      "login": "xqc",
+      "profileImageUrl": "https://static-cdn.jtvnw.net/jtv_user_pictures/xqc-profile_image-9298dca608632101-300x300.jpeg"
     },
     "xrohat": {
       "userId": "430023505",
