@@ -107,6 +107,16 @@ describe('SpeedEngine', () => {
     expect(afterSubmit.roundResult).toBeNull();
   });
 
+  it('exposes which players still have to answer', () => {
+    const engine = makeEngine();
+    engine.sweep(0);
+    const state = engine.stateFor('host', 0);
+    engine.answer({ actorId: 'host', questionId: state.question!.id, choice: correctChoiceFor(state), requestId: 'host-lock', receivedAt: 100 });
+    const rows = engine.standings();
+    expect(rows.find((row) => row.actorId === 'host')?.answered).toBe(true);
+    expect(rows.find((row) => row.actorId === 'guest')?.answered).toBe(false);
+  });
+
   it('reveals immediately when every eligible player has answered', () => {
     const engine = makeEngine();
     engine.sweep(0);
