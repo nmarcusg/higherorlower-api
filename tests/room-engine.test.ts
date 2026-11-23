@@ -107,6 +107,19 @@ describe('SpeedEngine', () => {
     expect(afterSubmit.roundResult).toBeNull();
   });
 
+  it('reveals immediately when every eligible player has answered', () => {
+    const engine = makeEngine();
+    engine.sweep(0);
+    const state = engine.stateFor('host', 0);
+    const correct = correctChoiceFor(state);
+    engine.answer({ actorId: 'host', questionId: state.question!.id, choice: correct, requestId: 'host-fast', receivedAt: 100 });
+    expect(engine.revealWhenAllEligibleAnswered(100)).toEqual([]);
+    engine.answer({ actorId: 'guest', questionId: state.question!.id, choice: correct, requestId: 'guest-fast', receivedAt: 200 });
+    expect(engine.revealWhenAllEligibleAnswered(200).map((event) => event.type)).toEqual(['REVEAL']);
+    expect(engine.phase).toBe('REVEAL');
+    expect(engine.stateFor('host', 200).question?.closesAt).toBe(1_000);
+  });
+
   it('reveals synchronized correctness, points and standings at the deadline', () => {
     const engine = makeEngine();
     engine.sweep(0);

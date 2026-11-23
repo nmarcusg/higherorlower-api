@@ -506,6 +506,20 @@ export class SpeedEngine {
     return ack;
   }
 
+  /**
+   * Shared-round modes need not keep everyone waiting for the deadline once
+   * every eligible player has committed an answer. The answer itself remains
+   * hidden until this synchronized reveal, exactly as it is at timeout.
+   */
+  revealWhenAllEligibleAnswered(at: number): EngineEvent[] {
+    if (this.phaseValue !== 'QUESTION' || !this.questionValue) return [];
+    const eligible = [...this.players.values()].filter((player) => !player.eliminated);
+    if (eligible.length === 0 || eligible.some((player) => !this.answers.has(player.actorId))) return [];
+    const events: EngineEvent[] = [];
+    this.reveal(at, events);
+    return events;
+  }
+
   stateFor(actorId: string, now: number): EnginePublicState {
     const player = this.players.get(actorId);
     if (!player) {

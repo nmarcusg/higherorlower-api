@@ -972,6 +972,13 @@ export class RoomRuntime {
         const currentSocket = room.sockets.get(actorId);
         if (currentSocket) this.emitState(currentSocket, actorId, room, receivedAt);
         this.scheduleStandings(room);
+      } else {
+        // Speed, Streak and HP share a round. Reveal immediately once every
+        // non-eliminated player has answered; do not make a full room wait out
+        // a timer whose only remaining job was to collect missing answers.
+        for (const event of room.engine.revealWhenAllEligibleAnswered(receivedAt)) {
+          await this.publishEvent(room, event, receivedAt);
+        }
       }
       return ack;
     });
