@@ -84,6 +84,10 @@ export interface StandingsEntry {
   hp: number;
   eliminated: boolean;
   forfeitReason?: string | null;
+  /** True once this player has locked in an answer for the current round. */
+  answered: boolean;
+  /** Score Race only: the round this player is currently on. */
+  roundNumber?: number;
 }
 
 export interface WatchState {
@@ -619,6 +623,7 @@ export class SpeedEngine {
         hp: player.hp,
         eliminated: player.eliminated,
         forfeitReason: player.forfeitReason,
+        answered: this.answers.has(player.actorId),
       };
     });
   }

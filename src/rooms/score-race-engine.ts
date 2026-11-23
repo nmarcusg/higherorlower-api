@@ -383,6 +383,8 @@ export class ScoreRaceEngine {
         hp: 100,
         eliminated: player.eliminated,
         forfeitReason: player.forfeitReason,
+        answered: player.feedbackUntil !== null,
+        roundNumber: player.answeredCount + 1,
       };
     });
     return this.cachedStandings.map((entry) => ({ ...entry }));
