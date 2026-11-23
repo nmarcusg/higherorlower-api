@@ -422,6 +422,9 @@ export async function createRoom(
       };
   const sessionId = randomUUID();
   const actorId = randomUUID();
+  if (input.deviceId) {
+    (settings as unknown as Record<string, unknown>).deviceIds = { [actorId]: input.deviceId };
+  }
   const gameToken = randomBytes(32).toString('hex');
   const tokenHash = hashToken(gameToken);
   const nickname = input.nickname.trim();
@@ -519,6 +522,18 @@ export async function joinRoom(
       if (session.results.some((result) => result.status === 'ACTIVE' && result.nickname.toLocaleLowerCase() === nickname.toLocaleLowerCase())) {
         throw ApiError.conflict('That nickname is already in use in this room.', 'ROOM_NICKNAME_TAKEN');
       }
+      const rawSettings = (session.settings && typeof session.settings === 'object' && !Array.isArray(session.settings)
+        ? session.settings
+        : {}) as Record<string, unknown>;
+      const deviceIds = (rawSettings.deviceIds && typeof rawSettings.deviceIds === 'object' && !Array.isArray(rawSettings.deviceIds)
+        ? rawSettings.deviceIds
+        : {}) as Record<string, unknown>;
+      if (input.deviceId && Object.values(deviceIds).includes(input.deviceId)) {
+        throw ApiError.conflict(
+          'This browser is already playing in this room. Use another device or window to join as a second player.',
+          'ROOM_DEVICE_ALREADY_JOINED',
+        );
+      }
       const settings = readRoomSettings(session);
       const active = session.results.filter((result) => result.status === 'ACTIVE' && result.role === 'PLAYER').length;
       if (active >= settings.maxPlayers) {
@@ -538,6 +553,13 @@ export async function joinRoom(
           finishedAt: null,
         },
       });
+      if (input.deviceId) {
+        const mergedSettings = { ...rawSettings, deviceIds: { ...deviceIds, [actorId]: input.deviceId } };
+        await tx.gameSession.update({
+          where: { id: session.id },
+          data: { settings: mergedSettings as Prisma.InputJsonValue },
+        });
+      }
       return session.id;
     });
   } catch (err) {

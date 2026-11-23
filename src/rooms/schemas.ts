@@ -37,9 +37,17 @@ const actorId = z
     'Invalid actor id.',
   );
 
+/** Stable per-browser id so one tab cannot take two seats in the same room. */
+const deviceId = z
+  .string()
+  .min(8)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Invalid device id.');
+
 const createRoomBaseSchema = z.object({
     playsetId: identifier,
     nickname,
+    deviceId: deviceId.optional(),
     mode: z.enum(['PVP_SPEED', 'PVP_SCORE_RACE', 'PVP_SPEED_STREAK', 'PVP_SPEED_HP']),
     /** Score race length; accepted only for PVP_SCORE_RACE. */
     matchDurationMinutes: z.number().int().min(1).max(15).optional(),
@@ -74,6 +82,7 @@ export const joinRoomSchema = z
   .object({
     code: roomCode,
     nickname,
+    deviceId: deviceId.optional(),
   })
   .strict();
 
