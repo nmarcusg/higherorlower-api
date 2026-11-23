@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { getRoomState, readRoomSettings, recordDisconnect, markDisconnectForfeit, type RoomStateView } from './service';
+import { getRoomState, readRoomSettings, recordDisconnect, markDisconnectForfeit, type RoomStateView, type StartedRoomSeed } from './service';
 
 function isForfeitedReason(reason: string | null | undefined): boolean {
   return reason === 'DISCONNECT_FORFEIT' || reason === 'MATCH_LEFT';
@@ -245,12 +245,16 @@ export class RoomRuntime {
     }
   }
 
-  async ensureRoom(sessionId: string): Promise<ActiveRoom | null> {
+  async ensureRoom(sessionId: string, seed?: StartedRoomSeed): Promise<ActiveRoom | null> {
     const existing = this.rooms.get(sessionId);
     if (existing) return existing;
 
     const pending = this.initializations.get(sessionId);
     if (pending) return pending;
+
+    if (seed && !this.closingDuringInit.has(sessionId)) {
+      return this.publishSeededRoom(seed);
+    }
 
     let shared: Promise<ActiveRoom | null>;
     shared = this.loadRoom(sessionId).finally(() => {
@@ -261,6 +265,78 @@ export class RoomRuntime {
     });
     this.initializations.set(sessionId, shared);
     return shared;
+  }
+
+  /**
+   * Publish a freshly started room directly from the start transaction seed,
+   * avoiding redundant database round-trips and starting the countdown only
+   * once gameplay is actually loaded and ready.
+   */
+  private publishSeededRoom(seed: StartedRoomSeed): ActiveRoom {
+    const raced = this.rooms.get(seed.sessionId);
+    if (raced) return raced;
+    if (seed.players.length < 2) {
+      throw new EngineError(409, 'ROOM_NOT_ENOUGH_PLAYERS', 'The room needs at least two players.');
+    }
+    const now = this.now();
+    const engineInput = {
+      sessionId: seed.sessionId,
+      players: seed.players.map((p) => ({ actorId: p.actorId, nickname: p.nickname })),
+      items: seed.items,
+      settings: seed.settings,
+      startTime: now,
+      rulesVersion: seed.rulesVersion,
+      random: this.random,
+      questionIds: this.questionIds,
+    };
+    const engine = seed.mode === 'PVP_SCORE_RACE'
+      ? new ScoreRaceEngine(engineInput)
+      : new SpeedEngine(engineInput);
+    for (const player of seed.players) {
+      if (isForfeitedReason(player.eliminationReason)) {
+        engine.forfeitPlayer(player.actorId, player.eliminationReason!);
+      }
+    }
+    const room: ActiveRoom = {
+      sessionId: seed.sessionId,
+      roomCode: seed.roomCode,
+      hostActorId: seed.hostActorId,
+      engine,
+      sockets: new Map(),
+      spectators: new Map(),
+      disconnectCounts: new Map(seed.players.map((player) => [player.actorId, player.disconnectCount])),
+      queue: Promise.resolve(),
+      finalizing: false,
+      finalized: false,
+      terminalStatus: null,
+      terminalAt: null,
+      hostAbsentSince: null,
+      postmatchChecking: false,
+      postmatchDirty: false,
+      hostTransferAttempted: false,
+    };
+    this.rooms.set(seed.sessionId, room);
+    this.clearLobbyHostState(seed.sessionId);
+
+    const pending = this.lobbySockets.get(seed.sessionId);
+    if (pending) {
+      for (const [actorId, socket] of pending) {
+        room.sockets.set(actorId, socket);
+        this.emitState(socket, actorId, room, now);
+      }
+      this.lobbySockets.delete(seed.sessionId);
+    }
+    const pendingSpectators = this.lobbySpectators.get(seed.sessionId);
+    if (pendingSpectators) {
+      for (const [actorId, socket] of pendingSpectators) {
+        room.spectators.set(actorId, socket);
+        const view = this.lobbySpectatorViews.get(seed.sessionId)?.get(actorId);
+        if (view) socket.emit('room:state', this.watchState(room, view, now));
+      }
+      this.lobbySpectators.delete(seed.sessionId);
+      this.lobbySpectatorViews.delete(seed.sessionId);
+    }
+    return room;
   }
 
   private async loadRoom(sessionId: string): Promise<ActiveRoom | null> {
@@ -422,6 +498,7 @@ export class RoomRuntime {
     }
     this.replaceSocket(sessionId, actorId, socket);
     let room: ActiveRoom | null | undefined = this.rooms.get(sessionId);
+    const neededInit = !room;
     if (!room) {
       // Park the socket while the room is loaded. A leave/cancel can revoke it
       // during this await; authority is checked again before publishing it.
@@ -444,15 +521,17 @@ export class RoomRuntime {
       return;
     }
 
-    // Reauthorize after initialization: host leave/unpublish/end may have raced
-    // the room load and changed membership or lifecycle while it was suspended.
-    let currentView: Awaited<ReturnType<typeof getRoomState>>;
-    try {
-      currentView = await getRoomState(this.prisma, sessionId, tokenHash);
-    } catch (err) {
-      this.lobbySockets.get(sessionId)?.delete(actorId);
-      this.failSocket(socket, err);
-      return;
+    // Reauthorize only when initialization awaited a DB load: if the room was
+    // already in memory, `view` was just fetched with zero awaits in between.
+    let currentView: Awaited<ReturnType<typeof getRoomState>> = view;
+    if (neededInit) {
+      try {
+        currentView = await getRoomState(this.prisma, sessionId, tokenHash);
+      } catch (err) {
+        this.lobbySockets.get(sessionId)?.delete(actorId);
+        this.failSocket(socket, err);
+        return;
+      }
     }
     if (this.isRevoked(sessionId, actorId)) {
       this.lobbySockets.get(sessionId)?.delete(actorId);
@@ -837,16 +916,14 @@ export class RoomRuntime {
   /**
    * Apply a committed voluntary "Leave match" forfeit in the live room runtime.
    * Keeps the player's socket connected as a room watcher until the match finishes
-   * so they stay in the room for the host's next match, and updates host ownership
-   * if the departing player was the host.
+   * so they stay in the room for the next match. Host ownership is NOT changed.
    */
-  async leaveMatchActor(sessionId: string, actorId: string, nextHostActorId?: string): Promise<void> {
+  async leaveMatchActor(sessionId: string, actorId: string): Promise<void> {
     const room = this.rooms.get(sessionId);
     if (!room || room.terminalStatus !== null) return;
     await this.enqueue(room, async () => {
       if (this.rooms.get(sessionId) !== room || room.terminalStatus !== null) return;
       const now = this.now();
-      if (nextHostActorId) room.hostActorId = nextHostActorId;
       if (room.engine.standings().some((player) => player.actorId === actorId)) {
         room.engine.forfeitPlayer(actorId, 'MATCH_LEFT');
       }
@@ -879,6 +956,74 @@ export class RoomRuntime {
         this.broadcastState(room, now, 'room:state');
         this.broadcastStandings(room, now);
         this.broadcastWatch(room, now);
+      }
+    });
+  }
+
+  /**
+   * Disconnect a departing host who left an active room and immediately notify
+   * all remaining players and spectators of the new host so the match continues
+   * running and the new host can manage the room and rematch.
+   */
+  async handleHostLeaveRunning(sessionId: string, actorId: string, nextHostActorId: string): Promise<void> {
+    this.disconnectActor(sessionId, actorId);
+    const room = this.rooms.get(sessionId);
+    if (!room) {
+      const recovered = this.recoveredPostmatches.get(sessionId);
+      if (recovered) {
+        const transferPayload = {
+          sessionId,
+          previousHostActorId: actorId,
+          hostActorId: nextHostActorId,
+          hostNickname: null,
+          serverNow: this.now(),
+        };
+        for (const playerSocket of recovered.sockets.values()) {
+          playerSocket.emit('room:host:transferred', transferPayload);
+        }
+        for (const watcherSocket of recovered.spectators.values()) {
+          watcherSocket.emit('room:host:transferred', transferPayload);
+        }
+        recovered.hostTransferAttempted = false;
+        this.queuePostmatch(recovered);
+      }
+      return;
+    }
+    await this.enqueue(room, async () => {
+      if (this.rooms.get(sessionId) !== room) return;
+      const now = this.now();
+      room.hostActorId = nextHostActorId;
+      const nextHost = room.engine.standings().find((player) => player.actorId === nextHostActorId);
+      const transferPayload = {
+        sessionId: room.sessionId,
+        previousHostActorId: actorId,
+        hostActorId: nextHostActorId,
+        hostNickname: nextHost?.nickname ?? null,
+        serverNow: now,
+      };
+      for (const playerSocket of room.sockets.values()) {
+        playerSocket.emit('room:host:transferred', transferPayload);
+      }
+      for (const watcherSocket of room.spectators.values()) {
+        watcherSocket.emit('room:host:transferred', transferPayload);
+      }
+
+      if (room.terminalStatus === null) {
+        if (room.engine.mode !== 'PVP_SCORE_RACE') {
+          for (const event of room.engine.revealWhenAllEligibleAnswered(now)) {
+            await this.publishEvent(room, event, now);
+          }
+        }
+        for (const event of room.engine.finishWhenAllEliminated(now)) {
+          await this.publishEvent(room, event, now);
+        }
+      }
+      if (room.terminalStatus === null) {
+        this.broadcastState(room, now, 'room:state');
+        this.broadcastStandings(room, now);
+        for (const [watcherId, watcherSocket] of room.spectators) {
+          watcherSocket.emit('room:state', this.spectatorEngineState(room, now, watcherId));
+        }
       }
     });
   }
@@ -953,6 +1098,14 @@ export class RoomRuntime {
     if (!successor) return;
     this.lobbyHostActorIds.set(sessionId, successor);
     if (this.lobbyHostLosses.get(sessionId)?.actorId === hostActorId) this.lobbyHostLosses.delete(sessionId);
+    const payload = { sessionId, previousHostActorId: hostActorId, hostActorId: successor, serverNow: this.now() };
+    for (const socket of this.lobbySockets.get(sessionId)?.values() ?? []) {
+      socket.emit('room:host:transferred', payload);
+    }
+    for (const socket of this.lobbySpectators.get(sessionId)?.values() ?? []) {
+      socket.emit('room:host:transferred', payload);
+    }
+    await this.notifyLobbyChanged(sessionId);
   }
 
   private clearLobbyHostState(sessionId: string): void {
@@ -1303,8 +1456,19 @@ export class RoomRuntime {
           room.hostTransferAttempted = true;
           const elected = connectedPlayerIds.size ? await transferFinishedHost(this.prisma, room.sessionId, connectedPlayerIds, now) : null;
           if (elected) {
+            const previousHostActorId = hostActorId;
             hostActorId = elected;
+            if ('engine' in room) room.hostActorId = elected;
             room.hostAbsentSince = connectedPlayerIds.has(elected) ? null : now;
+            const transferPayload = {
+              sessionId: room.sessionId,
+              previousHostActorId,
+              hostActorId: elected,
+              hostNickname: session.results.find((p) => p.actorId === elected)?.nickname ?? null,
+              serverNow: now,
+            };
+            for (const socket of room.sockets.values()) socket.emit('room:host:transferred', transferPayload);
+            for (const socket of room.spectators.values()) socket.emit('room:host:transferred', transferPayload);
           }
         }
         const connectedActorIds = [...connectedPlayerIds];
@@ -1449,8 +1613,9 @@ export class RoomRuntime {
       room.finalizing = false;
       const session = await this.prisma.gameSession.findUnique({
         where: { id: room.sessionId },
-        select: { status: true },
+        select: { status: true, hostActorId: true },
       });
+      if (session?.hostActorId) room.hostActorId = session.hostActorId;
       const status = session?.status === 'CANCELLED' ? 'CANCELLED' : 'FINISHED';
       const alreadyTerminal = room.terminalAt !== null;
       if (room.terminalStatus === null) room.terminalStatus = status;

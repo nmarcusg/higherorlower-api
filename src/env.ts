@@ -31,6 +31,11 @@ const EnvSchema = z.object({
   // service role key.
   SUPABASE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
   SUPABASE_ANON_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  // Offline catalog ingestion only (uploading losslessly compressed catalog
+  // imagery to Supabase Storage). Never required at runtime.
+  SUPABASE_SECRET_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  SUPABASE_SERVICE_ROLE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  CATALOG_IMAGES_BUCKET: z.preprocess(emptyToUndefined, z.string().min(1).default('catalog-images')),
   // Trusted proxy hops in front of the app (Render = 1). 0 disables trust proxy,
   // which is correct for local development.
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
@@ -67,7 +72,9 @@ export type Env = {
   supabase: {
     url?: string;
     anonKey?: string;
+    secretKey?: string;
   };
+  catalogImagesBucket?: string;
   trustProxy: number;
   tmdbApiKey?: string;
   monthlyListenersSnapshotPath?: string;
@@ -121,7 +128,9 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     supabase: {
       url: e.SUPABASE_URL || undefined,
       anonKey: e.SUPABASE_ANON_KEY || undefined,
+      secretKey: e.SUPABASE_SECRET_KEY || e.SUPABASE_SERVICE_ROLE_KEY || undefined,
     },
+    catalogImagesBucket: e.CATALOG_IMAGES_BUCKET,
     trustProxy: e.TRUST_PROXY,
     tmdbApiKey: e.TMDB_API_KEY || undefined,
     monthlyListenersSnapshotPath: e.MONTHLY_LISTENERS_SNAPSHOT_PATH,

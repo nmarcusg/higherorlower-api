@@ -155,7 +155,7 @@ export async function transferLobbyHost(
 /** Leave the finished session without changing its recorded result or successor credential. */
 export async function leaveFinishedRoom(
   prisma: PrismaClient, sessionId: string, tokenHash: string, now = Date.now(),
-): Promise<{ sessionId: string; status: 'LEFT'; roomStatus: 'FINISHED'; actorId: string; isHost: boolean }> {
+): Promise<{ sessionId: string; status: 'LEFT'; roomStatus: 'FINISHED'; actorId: string; isHost: boolean; hostTransferredTo?: string | null }> {
   return prisma.$transaction(async (tx) => {
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id" FROM "game_sessions" WHERE "id" = ${sessionId} FOR UPDATE
@@ -170,6 +170,24 @@ export async function leaveFinishedRoom(
     }
     if (member.status !== 'FINALIZED') throw ApiError.forbidden('This participant is no longer active in the room.');
     await tx.gameResult.update({ where: { id: member.id }, data: { credentialExpiresAt: new Date(now) } });
-    return { sessionId, status: 'LEFT' as const, roomStatus: 'FINISHED' as const, actorId: member.actorId, isHost: member.actorId === session.hostActorId };
+    const isHost = member.actorId === session.hostActorId;
+    let hostTransferredTo: string | null = null;
+    if (isHost && typeof settingsObject(session.settings).nextSessionId !== 'string') {
+      const successor = session.results
+        .filter((result) =>
+          result.role === 'PLAYER' &&
+          result.status === 'FINALIZED' &&
+          result.actorId !== member.actorId &&
+          result.credentialExpiresAt.getTime() > now)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))[0];
+      if (successor) {
+        await tx.gameSession.update({
+          where: { id: sessionId },
+          data: { hostActorId: successor.actorId, hostTokenHash: successor.tokenHash },
+        });
+        hostTransferredTo = successor.actorId;
+      }
+    }
+    return { sessionId, status: 'LEFT' as const, roomStatus: 'FINISHED' as const, actorId: member.actorId, isHost, hostTransferredTo };
   });
 }

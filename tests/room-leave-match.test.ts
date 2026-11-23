@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SpeedEngine } from '../src/rooms/engine';
 import { PVP_SPEED_PRESET } from '../src/rooms/presets';
 import { RoomRuntime, type ActiveRoom, type RoomSocket } from '../src/rooms/runtime';
-import { leaveMatch } from '../src/rooms/service';
+import { leaveMatch, leaveRoom } from '../src/rooms/service';
 
 const items = [
   { id: 'a', name: 'Alpha', value: 10, displayValue: '10', imageUrl: null },
@@ -71,13 +71,26 @@ function makeFakeDb(status: 'LOBBY' | 'RUNNING' = 'RUNNING') {
         if (data.hostTokenHash) session.hostTokenHash = data.hostTokenHash;
         return session;
       },
+      updateMany: async ({ data }: { data: { status?: string } }) => {
+        if (data.status) session.status = data.status as 'LOBBY' | 'RUNNING';
+        return { count: 1 };
+      },
     },
     gameResult: {
-      update: async ({ where, data }: { where: { id: string }; data: { eliminated?: boolean; eliminationReason?: string } }) => {
+      update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const row = session.results.find((r) => r.id === where.id)!;
-        if (data.eliminated !== undefined) row.eliminated = data.eliminated;
-        if (data.eliminationReason !== undefined) row.eliminationReason = data.eliminationReason;
+        Object.assign(row, data);
         return row;
+      },
+      updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        let count = 0;
+        for (const row of session.results) {
+          if (where.actorId && row.actorId !== where.actorId) continue;
+          if (where.status && row.status !== where.status) continue;
+          Object.assign(row, data);
+          count += 1;
+        }
+        return { count };
       },
     },
   } as never;
@@ -85,8 +98,8 @@ function makeFakeDb(status: 'LOBBY' | 'RUNNING' = 'RUNNING') {
   return { prisma, session };
 }
 
-describe('leaveMatch service', () => {
-  it('forfeits a regular player while keeping them active in the room for rematch', async () => {
+describe('leaveMatch and leaveRoom host rules', () => {
+  it('forfeits a regular player on leaveMatch while keeping them active in the room for rematch', async () => {
     const { prisma, session } = makeFakeDb('RUNNING');
     const result = await leaveMatch(prisma, 'room-1', 'hash-guest', Date.now());
 
@@ -95,9 +108,8 @@ describe('leaveMatch service', () => {
       status: 'LEFT_MATCH',
       roomStatus: 'RUNNING',
       actorId: 'guest',
-      wasHost: false,
+      isHost: false,
       hostActorId: 'host',
-      hostTransferredTo: null,
     });
     const guest = session.results.find((r) => r.actorId === 'guest')!;
     expect(guest.status).toBe('ACTIVE');
@@ -106,7 +118,7 @@ describe('leaveMatch service', () => {
     expect(session.hostActorId).toBe('host');
   });
 
-  it('transfers host privilege to another active player when the host leaves the match', async () => {
+  it('keeps host privileges when the host only leaves the match', async () => {
     const { prisma, session } = makeFakeDb('RUNNING');
     const result = await leaveMatch(prisma, 'room-1', 'hash-host', Date.now());
 
@@ -115,19 +127,40 @@ describe('leaveMatch service', () => {
       status: 'LEFT_MATCH',
       roomStatus: 'RUNNING',
       actorId: 'host',
-      wasHost: true,
-      hostActorId: 'guest',
-      hostTransferredTo: 'guest',
+      isHost: true,
+      hostActorId: 'host',
     });
-    expect(session.hostActorId).toBe('guest');
-    expect(session.hostTokenHash).toBe('hash-guest');
+    expect(session.hostActorId).toBe('host');
+    expect(session.hostTokenHash).toBe('hash-host');
     const host = session.results.find((r) => r.actorId === 'host')!;
     expect(host.status).toBe('ACTIVE');
     expect(host.eliminated).toBe(true);
     expect(host.eliminationReason).toBe('MATCH_LEFT');
   });
 
-  it('rejects spectators and rooms that are not running', async () => {
+  it('transfers host privilege and keeps match running when host leaves the room', async () => {
+    const { prisma, session } = makeFakeDb('RUNNING');
+    const now = Date.now();
+    const result = await leaveRoom(prisma, 'room-1', 'hash-host', now);
+
+    expect(result).toEqual({
+      sessionId: 'room-1',
+      status: 'LEFT',
+      roomStatus: 'RUNNING',
+      actorId: 'host',
+      isHost: true,
+      hostActorId: 'guest',
+      hostTransferredTo: 'guest',
+    });
+    expect(session.status).toBe('RUNNING');
+    expect(session.hostActorId).toBe('guest');
+    expect(session.hostTokenHash).toBe('hash-guest');
+    const host = session.results.find((r) => r.actorId === 'host')!;
+    expect(host.status).toBe('ABANDONED');
+    expect(host.credentialExpiresAt.getTime()).toBe(now);
+  });
+
+  it('rejects spectators and rooms that are not running on leaveMatch', async () => {
     const running = makeFakeDb('RUNNING');
     await expect(leaveMatch(running.prisma, 'room-1', 'hash-spec', Date.now())).rejects.toMatchObject({ statusCode: 403 });
 
@@ -139,7 +172,7 @@ describe('leaveMatch service', () => {
   });
 });
 
-describe('RoomRuntime.leaveMatchActor', () => {
+describe('RoomRuntime leaveMatchActor & handleHostLeaveRunning', () => {
   function makeRuntime() {
     const engine = new SpeedEngine({
       sessionId: 'room-1',
@@ -165,7 +198,7 @@ describe('RoomRuntime.leaveMatchActor', () => {
     const prisma = {
       gameSession: {
         updateMany: async () => ({ count: 1 }),
-        findUnique: async () => ({ status: 'FINISHED' }),
+        findUnique: async () => ({ status: 'FINISHED', hostActorId: 'guest' }),
       },
     } as never;
 
@@ -202,47 +235,91 @@ describe('RoomRuntime.leaveMatchActor', () => {
     return { runtime, room, hostSocket, guestSocket, hostEvents, guestEvents, finalize };
   }
 
-  it('moves departing host to watcher mode, transfers host in live state, and keeps match running', async () => {
+  it('keeps host privilege on leaveMatchActor while moving host to waiting watcher mode', async () => {
     const { runtime, room, hostSocket, guestSocket, hostEvents, guestEvents } = makeRuntime();
 
-    await runtime.leaveMatchActor('room-1', 'host', 'guest');
+    await runtime.leaveMatchActor('room-1', 'host');
 
-    expect(room.hostActorId).toBe('guest');
+    expect(room.hostActorId).toBe('host');
     expect(room.sockets.has('host')).toBe(false);
     expect(room.spectators.get('host')).toBe(hostSocket);
     expect(room.terminalStatus).toBeNull();
 
-    // Departing host gets read-only waiting state with MATCH_LEFT reason.
     const hostState = [...hostEvents].reverse().find(([e]) => e === 'room:state')?.[1] as Record<string, unknown>;
     expect(hostState.readOnly).toBe(true);
-    expect(hostState.hostActorId).toBe('guest');
-    expect(hostState.you).toMatchObject({ actorId: 'host', isHost: false, forfeited: true, forfeitReason: 'MATCH_LEFT' });
+    expect(hostState.hostActorId).toBe('host');
+    expect(hostState.you).toMatchObject({ actorId: 'host', isHost: true, forfeited: true, forfeitReason: 'MATCH_LEFT' });
 
-    // Remaining guest sees themselves as the new host and can keep playing.
     const guestState = [...guestEvents].reverse().find(([e]) => e === 'room:state')?.[1] as Record<string, unknown>;
-    expect(guestState.hostActorId).toBe('guest');
-    expect(guestState.you).toMatchObject({ actorId: 'guest', isHost: true });
+    expect(guestState.hostActorId).toBe('host');
+    expect(guestState.you).toMatchObject({ actorId: 'guest', isHost: false });
     expect(guestState.totalAnswerers).toBe(1);
 
-    // Departing host can no longer answer.
     await expect(
       runtime.answer('room-1', 'host', { questionId: 'q1', choice: 'HIGHER', requestId: 'r1' }, hostSocket),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // Remaining guest's answer immediately reveals the round since they are the sole eligible player.
     await runtime.answer('room-1', 'guest', { questionId: 'q1', choice: 'HIGHER', requestId: 'r2' }, guestSocket);
     expect(room.engine.phase).toBe('REVEAL');
+  });
+
+  it('notifies the new host via room:host:transferred when host leaves the room during a match', async () => {
+    const { runtime, room, hostSocket, guestEvents } = makeRuntime();
+
+    await runtime.handleHostLeaveRunning('room-1', 'host', 'guest');
+
+    expect(hostSocket.disconnect).toHaveBeenCalled();
+    expect(room.hostActorId).toBe('guest');
+    expect(room.terminalStatus).toBeNull();
+
+    const transferEvent = guestEvents.find(([e]) => e === 'room:host:transferred')?.[1] as Record<string, unknown>;
+    expect(transferEvent).toMatchObject({
+      sessionId: 'room-1',
+      previousHostActorId: 'host',
+      hostActorId: 'guest',
+    });
+    const guestState = [...guestEvents].reverse().find(([e]) => e === 'room:state')?.[1] as Record<string, unknown>;
+    expect(guestState.hostActorId).toBe('guest');
+    expect(guestState.you).toMatchObject({ actorId: 'guest', isHost: true });
   });
 
   it('finishes the match early when all players leave the match', async () => {
     const { runtime, room, finalize } = makeRuntime();
 
-    await runtime.leaveMatchActor('room-1', 'host', 'guest');
+    await runtime.leaveMatchActor('room-1', 'host');
     expect(room.terminalStatus).toBeNull();
 
-    await runtime.leaveMatchActor('room-1', 'guest', 'guest');
+    await runtime.leaveMatchActor('room-1', 'guest');
     expect(room.engine.phase).toBe('FINISHED');
     expect(finalize).toHaveBeenCalledTimes(1);
     expect(room.terminalStatus).toBe('FINISHED');
+  });
+
+  it('starts seeded room countdown from post-load now so countdown never starts at 0s', async () => {
+    let clock = 10_000;
+    const runtime = new RoomRuntime({
+      prisma: {} as never,
+      finalizer: { finalize: async () => undefined },
+      now: () => clock,
+    });
+    const room = await runtime.ensureRoom('seeded-1', {
+      sessionId: 'seeded-1',
+      roomCode: 'SEED99',
+      mode: 'PVP_SPEED',
+      rulesVersion: 'v1',
+      hostActorId: 'host',
+      settings: { ...PVP_SPEED_PRESET, countdownMs: 3_000 },
+      players: [
+        { actorId: 'host', nickname: 'Host', disconnectCount: 0, eliminationReason: null },
+        { actorId: 'guest', nickname: 'Guest', disconnectCount: 0, eliminationReason: null },
+      ],
+      items,
+    });
+    expect(room).toBeTruthy();
+    const state = runtime.stateFor('seeded-1', 'host') as unknown as Record<string, unknown>;
+    expect(state.phase).toBe('COUNTDOWN');
+    expect(state.startsAt).toBe(13_000);
+    expect(state.phaseEndsAt).toBe(13_000);
+    expect(state.serverNow).toBe(10_000);
   });
 });

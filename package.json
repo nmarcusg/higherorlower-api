@@ -20,6 +20,7 @@
     "catalog:list": "tsx src/catalog/cli.ts list",
     "catalog:init": "tsx src/catalog/cli.ts init",
     "catalog:refresh": "tsx src/catalog/cli.ts refresh",
+    "catalog:compress-images": "tsx src/catalog/cli.ts compress-images",
     "import:providers": "tsx src/catalog/cli.ts refresh --all",
     "supabase:check": "node scripts/supabase-test.mjs --check",
     "supabase:start": "supabase start",
@@ -45,6 +46,7 @@
     "express-rate-limit": "^7.4.1",
     "helmet": "^8.0.0",
     "pino": "^9.5.0",
+    "sharp": "^0.35.5",
     "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },

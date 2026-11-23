@@ -5,6 +5,7 @@ import { CATEGORY_DEFINITIONS } from './definitions';
 import { popular200Selection } from './cli-options';
 import { refreshCatalog } from './refresh';
 import { seedCatalogDefinitions } from './service';
+import { ingestCatalogImages } from './image-compression';
 
 /**
  * Catalog command line.
@@ -134,6 +135,46 @@ function list(): number {
   return 0;
 }
 
+async function compressImages(argv: string[]): Promise<number> {
+  const env = loadEnv();
+  if (!env.supabase.url || !env.supabase.secretKey) {
+    process.stderr.write('SUPABASE_URL and SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY) are required to upload compressed catalog images.\n');
+    return 2;
+  }
+  const timeoutMs = optionValue(argv, '--timeout-ms') ? Number(optionValue(argv, '--timeout-ms')) : 15_000;
+  const prisma = new PrismaClient();
+  try {
+    const items = await prisma.playsetItem.findMany({
+      where: { imageUrl: { not: null } },
+      select: { id: true, imageUrl: true },
+    });
+    const result = await ingestCatalogImages(items, {
+      supabaseUrl: env.supabase.url,
+      supabaseSecretKey: env.supabase.secretKey,
+      bucket: env.catalogImagesBucket,
+      timeoutMs,
+    });
+    let updated = 0;
+    for (let i = 0; i < items.length; i += 1) {
+      const nextUrl = result.items[i].imageUrl;
+      if (nextUrl && nextUrl !== items[i].imageUrl) {
+        await prisma.playsetItem.update({
+          where: { id: items[i].id },
+          data: { imageUrl: nextUrl },
+        });
+        updated += 1;
+      }
+    }
+    const savedKb = Math.round(result.savedBytes / 1024);
+    process.stdout.write(
+      `Compressed ${result.compressedCount} unique image(s), updated ${updated} item(s), saved ${savedKb} KiB (${result.failedCount} failed).\n`,
+    );
+    return 0;
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
   if (command === 'list') {
@@ -146,6 +187,10 @@ async function main(): Promise<void> {
   }
   if (command === 'refresh') {
     process.exitCode = await refresh(rest);
+    return;
+  }
+  if (command === 'compress-images') {
+    process.exitCode = await compressImages(rest);
     return;
   }
   usage();

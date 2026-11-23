@@ -1,5 +1,6 @@
 import { ItemDeck } from './item-deck.js';
 import { randomUUID } from 'node:crypto';
+import { sizedImageUrl } from '../catalog/image-url';
 import type { RoomSettings, ScoringMode, StreakThreshold } from './presets';
 
 export type EnginePhase = 'COUNTDOWN' | 'QUESTION' | 'REVEAL' | 'FINISHED';
@@ -112,6 +113,7 @@ export interface EnginePublicState {
   stateVersion: number;
   serverNow: number;
   startsAt: number;
+  phaseEndsAt?: number | null;
   question: QuestionView | null;
   you: {
     actorId: string;
@@ -330,13 +332,13 @@ export class SpeedEngine {
         id: question.left.id,
         name: question.left.name,
         displayValue: question.left.displayValue,
-        imageUrl: question.left.imageUrl,
+        imageUrl: sizedImageUrl(question.left.imageUrl),
         attribution: question.left.attribution ?? null,
       },
       right: {
         id: question.right.id,
         name: question.right.name,
-        imageUrl: question.right.imageUrl,
+        imageUrl: sizedImageUrl(question.right.imageUrl),
         attribution: question.right.attribution ?? null,
         ...(revealed ? { value: question.right.value, displayValue: question.right.displayValue } : {}),
       },
@@ -586,13 +588,13 @@ export class SpeedEngine {
           id: question.left.id,
           name: question.left.name,
           displayValue: question.left.displayValue,
-          imageUrl: question.left.imageUrl,
+          imageUrl: sizedImageUrl(question.left.imageUrl),
           attribution: question.left.attribution ?? null,
         },
         right: {
           id: question.right.id,
           name: question.right.name,
-          imageUrl: question.right.imageUrl,
+          imageUrl: sizedImageUrl(question.right.imageUrl),
           attribution: question.right.attribution ?? null,
           ...(revealed
             ? { value: question.right.value, displayValue: question.right.displayValue }
@@ -616,6 +618,14 @@ export class SpeedEngine {
       stateVersion: this.stateVersionValue,
       serverNow: now,
       startsAt: this.startsAtValue,
+      phaseEndsAt:
+        this.phaseValue === 'COUNTDOWN'
+          ? this.startsAtValue
+          : this.phaseValue === 'QUESTION'
+            ? this.questionValue?.closesAt ?? null
+            : this.phaseValue === 'REVEAL'
+              ? this.questionValue?.revealEndsAt ?? null
+              : null,
       question: questionView,
       you: {
         actorId: player.actorId,

@@ -1,5 +1,6 @@
 import { ItemDeck } from './item-deck.js';
 import { randomUUID } from 'node:crypto';
+import { sizedImageUrl } from '../catalog/image-url';
 import {
   EngineError,
   type AnswerAck,
@@ -37,6 +38,8 @@ export interface ScoreRaceState {
   answeredCount: number;
   stateVersion: number;
   serverNow: number;
+  startsAt?: number;
+  phaseEndsAt?: number | null;
   matchEndsAt: number;
   question: ScoreRaceQuestionView | null;
   you: {
@@ -340,6 +343,13 @@ export class ScoreRaceEngine {
       answeredCount: player.answeredCount,
       stateVersion: this.stateVersionValue,
       serverNow: now,
+      startsAt: this.startsAtValue,
+      phaseEndsAt:
+        this.phaseValue === 'COUNTDOWN'
+          ? this.startsAtValue
+          : this.phaseValue === 'FINISHED'
+            ? null
+            : this.matchEndsAtValue,
       matchEndsAt: this.matchEndsAtValue,
       question: question
         ? {
@@ -348,13 +358,13 @@ export class ScoreRaceEngine {
               id: question.left.id,
               name: question.left.name,
               displayValue: question.left.displayValue,
-              imageUrl: question.left.imageUrl,
+              imageUrl: sizedImageUrl(question.left.imageUrl),
               attribution: question.left.attribution ?? null,
             },
             right: {
               id: question.right.id,
               name: question.right.name,
-              imageUrl: question.right.imageUrl,
+              imageUrl: sizedImageUrl(question.right.imageUrl),
               attribution: question.right.attribution ?? null,
               ...(revealed
                 ? { value: question.right.value, displayValue: question.right.displayValue }

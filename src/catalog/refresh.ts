@@ -13,6 +13,7 @@ import {
   type ProviderItem,
 } from './adapters';
 import { CATEGORY_DEFINITIONS, categoryDefinition, isProviderConfigured } from './definitions';
+import { ingestCatalogImages } from './image-compression';
 
 export type RefreshAction =
   | 'created'
@@ -236,6 +237,14 @@ async function refreshOne(
       };
     }
 
+    const compressedImages = await ingestCatalogImages(prepared.items, {
+      supabaseUrl: env.supabase.url,
+      supabaseSecretKey: env.supabase.secretKey,
+      bucket: env.catalogImagesBucket,
+      timeoutMs: context.timeoutMs,
+    });
+    const preparedWithImages = compressedImages.items;
+
     const action = await prisma.$transaction(async (tx): Promise<RefreshAction> => {
       // Serialize imports even when the playset row does not exist yet. Lock an
       // existing row as well so ordinary playset updates cannot race the check.
@@ -248,8 +257,8 @@ async function refreshOne(
       if (existing && !options.force && !isSyntheticPlayset(existing.items)) return 'skipped';
 
       const itemsToWrite = categoryId === 'twitch-followers' && existing
-        ? preserveTwitchImages(prepared.items, existing.items)
-        : prepared.items;
+        ? preserveTwitchImages(preparedWithImages, existing.items)
+        : preparedWithImages;
 
       await tx.playset.upsert({
         where: { id: dataset.playsetId },

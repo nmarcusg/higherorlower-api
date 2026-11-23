@@ -20,7 +20,7 @@ import {
   kickPlayer,
   leaveMatch,
   leaveRoom,
-  startRoom,
+  startRoomWithSeed,
   updateRoomSettings,
 } from './service';
 import type { RoomRuntime } from './runtime';
@@ -144,10 +144,10 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
       try {
         const { id } = roomIdParamSchema.parse(req.params);
         const tokenHash = tokenHashOf(res);
-        const state = await startRoom(prisma, id, tokenHash);
+        const { state, seed } = await startRoomWithSeed(prisma, id, tokenHash);
         if (roomRuntime) {
           try {
-            await roomRuntime.ensureRoom(id);
+            await roomRuntime.ensureRoom(id, seed);
           } catch {
             // Do not leave the database RUNNING without a live engine.
             try {
@@ -178,13 +178,18 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
           ? await leaveFinishedRoom(prisma, id, tokenHash)
           : await leaveRoom(prisma, id, tokenHash);
         if (result.roomStatus === 'FINISHED') {
-          roomRuntime?.leavePostmatchActor(id, result.actorId);
+          if (result.hostTransferredTo) {
+            await roomRuntime?.handleHostLeaveRunning(id, result.actorId, result.hostTransferredTo);
+          } else {
+            roomRuntime?.leavePostmatchActor(id, result.actorId);
+          }
         } else if (result.roomStatus === 'LOBBY' && result.isHost) {
-          roomRuntime?.notifyLobbyLeave(id, result.actorId);
+          await roomRuntime?.notifyLobbyLeave(id, result.actorId);
           await roomRuntime?.notifyLobbyChanged(id);
+        } else if (result.isHost && result.hostTransferredTo && (result.roomStatus === 'RUNNING' || result.roomStatus === 'FINALIZING')) {
+          await roomRuntime?.handleHostLeaveRunning(id, result.actorId, result.hostTransferredTo);
         } else if (result.isHost) {
-          // Host leave cancels the room and revokes the departing host, while
-          // retaining the room/receipts for the remaining authorized players.
+          // Only cancel when no other active player remained in the room.
           roomRuntime?.closeRoom(id, 'CANCELLED');
           roomRuntime?.disconnectActor(id, result.actorId);
         } else {
@@ -207,7 +212,7 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
         const { id } = roomIdParamSchema.parse(req.params);
         const tokenHash = tokenHashOf(res);
         const result = await leaveMatch(prisma, id, tokenHash);
-        await roomRuntime?.leaveMatchActor(id, result.actorId, result.hostActorId);
+        await roomRuntime?.leaveMatchActor(id, result.actorId);
         res.json(result);
       } catch (err) {
         next(err);
