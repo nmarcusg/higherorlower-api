@@ -9,6 +9,7 @@ import {
   joinRoomSchema,
   kickPlayerSchema,
   roomIdParamSchema,
+  transferHostSchema,
   updateRoomSettingsSchema,
 } from './schemas';
 import {
@@ -21,6 +22,7 @@ import {
   leaveMatch,
   leaveRoom,
   startRoomWithSeed,
+  transferHostInLobby,
   updateRoomSettings,
 } from './service';
 import type { RoomRuntime } from './runtime';
@@ -232,6 +234,28 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
         roomRuntime?.disconnectActor(id, body.actorId);
         await roomRuntime?.notifyLobbyChanged(id);
         res.json(state);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:id/transfer-host',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        const body = transferHostSchema.parse(req.body);
+        const result = await transferHostInLobby(prisma, id, tokenHashOf(res), body.actorId);
+        await roomRuntime?.notifyLobbyHostTransferred(
+          id,
+          result.previousHostActorId,
+          result.hostActorId,
+          result.hostNickname,
+        );
+        res.json(result.state);
       } catch (err) {
         next(err);
       }

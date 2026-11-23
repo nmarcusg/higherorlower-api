@@ -88,6 +88,7 @@ export const joinRoomSchema = z
 
 export const roomIdParamSchema = z.object({ id: roomId });
 export const kickPlayerSchema = z.object({ actorId }).strict();
+export const transferHostSchema = z.object({ actorId }).strict();
 export const socketAnswerSchema = z
   .object({
     questionId: z.string().min(1).max(64),
@@ -100,4 +101,5 @@ export type CreateRoomBody = z.infer<typeof createRoomSchema>;
 export type UpdateRoomSettingsBody = z.infer<typeof updateRoomSettingsSchema>;
 export type JoinRoomBody = z.infer<typeof joinRoomSchema>;
 export type KickPlayerBody = z.infer<typeof kickPlayerSchema>;
+export type TransferHostBody = z.infer<typeof transferHostSchema>;
 export type SocketAnswerBody = z.infer<typeof socketAnswerSchema>;

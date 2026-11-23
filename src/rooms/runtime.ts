@@ -1108,6 +1108,31 @@ export class RoomRuntime {
     await this.notifyLobbyChanged(sessionId);
   }
 
+  /** Update runtime lobby host tracking and notify all lobby sockets after manual transfer. */
+  async notifyLobbyHostTransferred(
+    sessionId: string,
+    previousHostActorId: string,
+    hostActorId: string,
+    hostNickname: string | null = null,
+  ): Promise<void> {
+    this.lobbyHostActorIds.set(sessionId, hostActorId);
+    this.lobbyHostLosses.delete(sessionId);
+    const payload = {
+      sessionId,
+      previousHostActorId,
+      hostActorId,
+      hostNickname,
+      serverNow: this.now(),
+    };
+    for (const socket of this.lobbySockets.get(sessionId)?.values() ?? []) {
+      socket.emit('room:host:transferred', payload);
+    }
+    for (const socket of this.lobbySpectators.get(sessionId)?.values() ?? []) {
+      socket.emit('room:host:transferred', payload);
+    }
+    await this.notifyLobbyChanged(sessionId);
+  }
+
   private clearLobbyHostState(sessionId: string): void {
     this.lobbyHostActorIds.delete(sessionId);
     this.lobbyHostLosses.delete(sessionId);

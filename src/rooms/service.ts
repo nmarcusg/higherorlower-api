@@ -414,13 +414,29 @@ export async function updateRoomSettings(
     : {}) as Record<string, unknown>;
   const mode = (input.mode ?? session.mode) as RoomMode;
   const preset = presetForMode(mode);
-  const currentMinutes = Math.round(Number(current.matchDurationMs ?? preset.matchDurationMs) / 60_000) || 5;
-  const currentSeconds = Math.round(Number(current.roundDurationMs ?? preset.roundDurationMs) / 1_000) || 15;
+  const currentMinutesRaw = Math.round(Number(current.matchDurationMs) / 60_000);
+  const currentMinutes =
+    Number.isInteger(currentMinutesRaw) && currentMinutesRaw >= 1 && currentMinutesRaw <= 15
+      ? currentMinutesRaw
+      : Math.round((preset.matchDurationMs ?? 300_000) / 60_000) || 5;
+  const currentRoundsRaw = Number(current.roundCount);
+  const currentRounds =
+    Number.isInteger(currentRoundsRaw) && currentRoundsRaw >= 5 && currentRoundsRaw <= 30
+      ? currentRoundsRaw
+      : preset.roundCount;
+  const currentSecondsRaw = Math.round(Number(current.roundDurationMs) / 1_000);
+  const currentSeconds =
+    currentSecondsRaw === 3 ||
+    currentSecondsRaw === 5 ||
+    currentSecondsRaw === 10 ||
+    currentSecondsRaw === 15
+      ? currentSecondsRaw
+      : Math.round(preset.roundDurationMs / 1_000) || 15;
   const settings: RoomSettings = mode === 'PVP_SCORE_RACE'
     ? { ...preset, matchDurationMs: (input.matchDurationMinutes ?? currentMinutes) * 60_000 }
     : {
         ...preset,
-        roundCount: input.roundCount ?? Number(current.roundCount ?? preset.roundCount),
+        roundCount: input.roundCount ?? currentRounds,
         roundDurationMs: (input.answerTimeSeconds ?? currentSeconds) * 1_000,
       };
   if (current.deviceIds && typeof current.deviceIds === 'object' && !Array.isArray(current.deviceIds)) {
@@ -954,6 +970,74 @@ export async function kickPlayer(
   });
 
   return getRoomState(prisma, sessionId, tokenHash, now);
+}
+
+/** Host-only manual transfer of host privileges to another active player in the lobby. */
+export async function transferHostInLobby(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  targetActorId: string,
+  now: number = Date.now(),
+): Promise<{
+  state: RoomStateView;
+  previousHostActorId: string;
+  hostActorId: string;
+  hostNickname: string;
+}> {
+  const transferred = await prisma.$transaction(async (tx) => {
+    if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+    const session = await tx.gameSession.findUnique({
+      where: { id: sessionId },
+      include: { results: true },
+    });
+    if (!session || session.kind !== 'ROOM') throw ApiError.notFound('Room not found.');
+    const membership = session.results.find((result) => result.tokenHash === tokenHash);
+    if (!membership) throw ApiError.forbidden('This game token does not belong to this room.');
+    if (membership.credentialExpiresAt.getTime() <= now) {
+      throw ApiError.unauthorized('This game token has expired or was revoked.');
+    }
+    if (membership.status !== 'ACTIVE') {
+      throw ApiError.forbidden('This participant is no longer active in the room.');
+    }
+    if (membership.role !== 'PLAYER' || session.hostActorId !== membership.actorId) {
+      throw ApiError.forbidden('Only the host can transfer host privileges.');
+    }
+    if (session.status !== 'LOBBY') {
+      throw ApiError.conflict('Host privileges can only be transferred manually in the lobby.', 'ROOM_NOT_IN_LOBBY');
+    }
+    if (targetActorId === session.hostActorId) {
+      throw ApiError.badRequest('You are already the host of this room.', 'ALREADY_HOST');
+    }
+
+    const target = session.results.find((result) => result.actorId === targetActorId);
+    if (!target || target.status !== 'ACTIVE' || target.credentialExpiresAt.getTime() <= now) {
+      throw ApiError.notFound('Target player is not active in this room.');
+    }
+    if (target.role !== 'PLAYER') {
+      throw ApiError.badRequest(
+        'Host privileges can only be transferred to a player, not a spectator.',
+        'CANNOT_TRANSFER_TO_SPECTATOR',
+      );
+    }
+
+    await tx.gameSession.update({
+      where: { id: sessionId },
+      data: {
+        hostActorId: target.actorId,
+        hostTokenHash: target.tokenHash,
+      },
+    });
+
+    return {
+      previousHostActorId: membership.actorId,
+      hostActorId: target.actorId,
+      hostNickname: target.nickname,
+    };
+  });
+
+  const state = await getRoomState(prisma, sessionId, tokenHash, now);
+  return { state, ...transferred };
 }
 
 export async function endRoom(

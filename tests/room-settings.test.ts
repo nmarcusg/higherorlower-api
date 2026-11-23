@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readRoomSettings } from '../src/rooms/service';
-import { createRoomSchema } from '../src/rooms/schemas';
+import { createRoomSchema, transferHostSchema, updateRoomSettingsSchema } from '../src/rooms/schemas';
 
 const createBody = (mode: string, extras: Record<string, unknown> = {}) => ({
   playsetId: 'public-set', nickname: 'Host', mode, ...extras,
@@ -42,5 +42,17 @@ describe('host configurable room settings', () => {
     expect(race.matchDurationMs).toBe(42_000);
     expect(rounds.roundCount).toBe(2);
     expect(rounds.roundDurationMs).toBe(3_000);
+  });
+
+  it('validates updateRoomSettingsSchema patches and transferHostSchema payloads', () => {
+    expect(updateRoomSettingsSchema.safeParse({ mode: 'PVP_SPEED', roundCount: 5, answerTimeSeconds: 15 }).success).toBe(true);
+    expect(updateRoomSettingsSchema.safeParse({ mode: 'PVP_SCORE_RACE', matchDurationMinutes: 5 }).success).toBe(true);
+    expect(updateRoomSettingsSchema.safeParse({ mode: 'PVP_SPEED', roundCount: 0 }).success).toBe(false);
+    expect(updateRoomSettingsSchema.safeParse({ mode: 'PVP_SPEED', answerTimeSeconds: 0 }).success).toBe(false);
+
+    const validActorId = '11111111-1111-4111-8111-111111111111';
+    expect(transferHostSchema.safeParse({ actorId: validActorId }).success).toBe(true);
+    expect(transferHostSchema.safeParse({ actorId: 'not-a-uuid' }).success).toBe(false);
+    expect(transferHostSchema.safeParse({ actorId: validActorId, extra: true }).success).toBe(false);
   });
 });
