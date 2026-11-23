@@ -215,6 +215,31 @@ export class RoomRuntime {
   }
 
   /** Load a RUNNING room into memory. Concurrent callers share one load. */
+  /**
+   * Push a fresh lobby snapshot to every socket parked in this lobby. Joins,
+   * leaves and setting edits all go through here so the host never depends on
+   * the client poll to notice a new player.
+   */
+  async notifyLobbyChanged(sessionId: string): Promise<void> {
+    const sockets = this.lobbySockets.get(sessionId);
+    if (!sockets || sockets.size === 0) return;
+    const now = this.now();
+    const members = await this.prisma.gameResult.findMany({
+      where: { sessionId },
+      select: { actorId: true, tokenHash: true },
+    });
+    const tokenByActor = new Map(members.map((member) => [member.actorId, member.tokenHash]));
+    for (const [actorId, socket] of sockets) {
+      const tokenHash = tokenByActor.get(actorId);
+      if (!tokenHash) continue;
+      try {
+        socket.emit('room:state', await getRoomState(this.prisma, sessionId, tokenHash, now));
+      } catch {
+        // The HTTP poll remains the fallback; never fail the caller here.
+      }
+    }
+  }
+
   async ensureRoom(sessionId: string): Promise<ActiveRoom | null> {
     const existing = this.rooms.get(sessionId);
     if (existing) return existing;

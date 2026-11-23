@@ -67,6 +67,7 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
     try {
       const body = joinRoomSchema.parse(req.body);
       const result = await joinRoom(prisma, body, env.gameTokenTtlDays);
+      await roomRuntime?.notifyLobbyChanged(result.sessionId);
       res.json(result);
     } catch (err) {
       next(err);
@@ -126,6 +127,7 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
         const { id } = roomIdParamSchema.parse(req.params);
         const body = updateRoomSettingsSchema.parse(req.body);
         const state = await updateRoomSettings(prisma, id, tokenHashOf(res), body);
+        await roomRuntime?.notifyLobbyChanged(id);
         res.json(state);
       } catch (err) {
         next(err);
