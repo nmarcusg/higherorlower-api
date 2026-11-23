@@ -127,6 +127,10 @@ export interface EnginePublicState {
   };
   standings: StandingsEntry[] | null;
   roundResult: RoundResultView | null;
+  /** Safe live room progress; values, choices and correctness are never included. */
+  players?: Array<{ actorId: string; nickname: string; answered: boolean; connected: boolean }>;
+  answeredCount?: number;
+  totalAnswerers?: number;
 }
 
 export interface AnswerAck {

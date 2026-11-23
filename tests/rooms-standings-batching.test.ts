@@ -53,6 +53,63 @@ describe('score race standings batching', () => {
     expect(updates()).toHaveLength(2);
   });
 
+  it('broadcasts safe shared-round answer progress to every player', async () => {
+    const emits = new Map<string, ReturnType<typeof vi.fn>>();
+    const sockets = new Map<string, RoomSocket>();
+    const answered = new Set<string>();
+    for (const actorId of ['a', 'b']) {
+      const emit = vi.fn();
+      emits.set(actorId, emit);
+      sockets.set(actorId, { id: actorId, emit, disconnect: vi.fn() });
+    }
+    const engine = {
+      mode: 'PVP_SPEED', phase: 'QUESTION', rulesVersion: 'v1',
+      receiptFor: () => null,
+      sweep: () => [],
+      answer: ({ actorId }: { actorId: string }) => {
+        answered.add(actorId);
+        return { accepted: true };
+      },
+      revealWhenAllEligibleAnswered: () => [],
+      standings: () => ['a', 'b'].map((actorId, i) => ({
+        rank: i + 1, actorId, nickname: actorId, score: 7, streak: 2, maxStreak: 3,
+        hp: 100, eliminated: false, answered: answered.has(actorId),
+      })),
+      stateFor: (actorId: string) => ({
+        mode: 'PVP_SPEED', you: { actorId }, phase: 'QUESTION', question: { id: 'q', right: { id: 'secret' } },
+        standings: null, roundResult: null,
+      }),
+    };
+    const room = {
+      sessionId: 'shared', roomCode: 'ABCD', engine, sockets, spectators: new Map(), disconnectCounts: new Map(),
+      queue: Promise.resolve(), finalizing: false, finalized: false, terminalStatus: null, terminalAt: null,
+    } as unknown as ActiveRoom;
+    const runtime = new RoomRuntime({ prisma: {} as PrismaClient, finalizer: { finalize: async () => {} } });
+    (runtime as unknown as { rooms: Map<string, ActiveRoom> }).rooms.set('shared', room);
+
+    await runtime.answer('shared', 'a', { questionId: 'q', choice: 'HIGHER', requestId: 'a1' }, sockets.get('a')!);
+
+    for (const actorId of ['a', 'b']) {
+      const stateCall = emits.get(actorId)!.mock.calls.find(([event]) => event === 'room:state');
+      expect(stateCall?.[1]).toMatchObject({ players: [
+        { actorId: 'a', answered: true, connected: true },
+        { actorId: 'b', answered: false, connected: true },
+      ], answeredCount: 1, totalAnswerers: 2 });
+      const payload = stateCall?.[1] as Record<string, unknown>;
+      expect(payload.standings).toBeNull();
+      expect(JSON.stringify(payload)).not.toMatch(/correctChoice|correct|value|score|choice/);
+    }
+
+    const socketOwner = (runtime as unknown as { socketOwner: WeakMap<RoomSocket, unknown> }).socketOwner;
+    socketOwner.set(sockets.get('a')!, { sessionId: 'shared', actorId: 'a' });
+    runtime.detach(sockets.get('a')!);
+    const afterDisconnect = emits.get('b')!.mock.calls.filter(([event]) => event === 'room:state').at(-1)?.[1] as Record<string, unknown>;
+    expect(afterDisconnect.players).toMatchObject([
+      { actorId: 'a', answered: true, connected: false },
+      { actorId: 'b', answered: false, connected: true },
+    ]);
+  });
+
   it('flushes before finished and discards pending updates on cancellation', async () => {
     const finished = setup();
     await finished.answer();

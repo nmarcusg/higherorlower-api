@@ -496,11 +496,12 @@ export class RoomRuntime {
     const disconnectCount = Math.max(room.disconnectCounts.get(actorId) ?? 0, persistedDisconnectCount);
     room.disconnectCounts.set(actorId, disconnectCount);
     if (disconnectCount > 0) socket.emit('room:disconnect:warning', { disconnectCount, remaining: Math.max(0, 3 - disconnectCount), reconnected: true });
+    this.broadcastPlayerProgress(room, this.now());
     this.broadcastWatch(room, this.now());
     socket.emit('room:attached', {
       sessionId,
       roomCode: room.roomCode,
-      state: room.engine.stateFor(actorId, this.now()),
+      state: this.playerState(room, actorId, this.now()),
     });
   }
 
@@ -708,6 +709,7 @@ export class RoomRuntime {
     }
     if (room?.sockets.get(owner.actorId) === socket) {
       room.sockets.delete(owner.actorId);
+      if ('engine' in room && room.terminalStatus === null && !this.stopping) this.broadcastPlayerProgress(room, this.now());
       if ('engine' in room && !this.stopping) this.broadcastWatch(room, this.now());
       if ('engine' in room && room.terminalStatus === null && !this.stopping) {
         void this.enqueue(room as ActiveRoom, async () => {
@@ -999,6 +1001,7 @@ export class RoomRuntime {
         if (currentSocket) this.emitState(currentSocket, actorId, room, receivedAt);
         this.scheduleStandings(room);
       } else {
+        this.broadcastPlayerProgress(room, receivedAt);
         // Speed, Streak and HP share a round. Reveal immediately once every
         // non-eliminated player has answered; do not make a full room wait out
         // a timer whose only remaining job was to collect missing answers.
@@ -1060,7 +1063,29 @@ export class RoomRuntime {
         you: { actorId: base.you.actorId, nickname: base.you.nickname },
       };
     }
-    return room.engine.stateFor(actorId, now);
+    return this.playerState(room, actorId, now);
+  }
+
+  /** Attach safe room-wide progress and presence to player snapshots. */
+  private playerState(room: ActiveRoom, actorId: string, now: number): EnginePublicState | ScoreRaceState | CancelledRoomState {
+    const state = room.engine.stateFor(actorId, now);
+    const rows = room.engine.standings();
+    const players = rows.map((row) => ({
+      actorId: row.actorId,
+      nickname: row.nickname,
+      answered: row.answered,
+      connected: room.sockets.has(row.actorId),
+    }));
+    return {
+      ...state,
+      players,
+      ...(room.engine.mode === 'PVP_SCORE_RACE' ? {} : { answeredCount: players.filter((player) => player.answered).length }),
+      totalAnswerers: players.length,
+    } as EnginePublicState | ScoreRaceState;
+  }
+
+  private broadcastPlayerProgress(room: ActiveRoom, now: number): void {
+    for (const [actorId, socket] of room.sockets) this.emitState(socket, actorId, room, now);
   }
 
   async sweepOnce(): Promise<void> {
@@ -1250,10 +1275,11 @@ export class RoomRuntime {
     if (event.type === 'QUESTION_OPENED') {
       const eventName = room.engine.mode === 'PVP_SCORE_RACE' ? 'question:advanced' : 'round:opened';
       if (event.actorId) {
+        if (room.engine.mode === 'PVP_SCORE_RACE') this.scheduleStandings(room);
         const socket = room.sockets.get(event.actorId);
         if (socket) {
           try {
-            const state = room.engine.stateFor(event.actorId, now);
+            const state = this.playerState(room, event.actorId, now);
             socket.emit('room:state', state);
             socket.emit(eventName, state);
           } catch {
@@ -1405,7 +1431,7 @@ export class RoomRuntime {
   ): void {
     for (const [actorId, socket] of room.sockets) {
       try {
-        const state = room.engine.stateFor(actorId, now);
+        const state = this.playerState(room, actorId, now);
         socket.emit('room:state', state);
         if (eventName !== 'room:state') socket.emit(eventName, state);
       } catch {
@@ -1416,7 +1442,7 @@ export class RoomRuntime {
 
   private emitState(socket: RoomSocket, actorId: string, room: ActiveRoom, now: number): void {
     try {
-      socket.emit('room:state', room.engine.stateFor(actorId, now));
+      socket.emit('room:state', this.playerState(room, actorId, now));
     } catch {
       // Ignore removed players.
     }

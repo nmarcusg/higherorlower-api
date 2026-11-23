@@ -109,6 +109,12 @@ room it is `EnginePublicState`.
 
 Safe state snapshot. Sent on attach, phase transitions and resync. During a
 question the right item has no `value`/`displayValue`, and `standings` is `null`.
+Live player snapshots also include `players` entries with `actorId`, `nickname`,
+`answered`, and `connected`. Shared-round snapshots include `answeredCount`
+and `totalAnswerers`. These fields never disclose an answer, correctness, or
+unrevealed score change. Presence and shared answer progress are broadcast as
+`room:state` updates; Score Race scores and individual round numbers are sent
+through `standings:updated`.
 `state.mode` is the actual configured mode (`PVP_SPEED`, `PVP_SPEED_STREAK`,
 `PVP_SPEED_HP` or `PVP_SCORE_RACE`); it is never inferred from the rules version.
 

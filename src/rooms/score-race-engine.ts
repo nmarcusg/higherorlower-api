@@ -55,6 +55,9 @@ export interface ScoreRaceState {
   };
   standings: StandingsEntry[];
   roundResult: null;
+  /** Safe live room progress; the standings field remains the score board. */
+  players?: Array<{ actorId: string; nickname: string; answered: boolean; connected: boolean }>;
+  totalAnswerers?: number;
 }
 
 export interface ScoreRaceAck extends AnswerAck {
@@ -243,6 +246,7 @@ export class ScoreRaceEngine {
     };
     player.feedbackUntil = null;
     player.lastAnswer = null;
+    this.cachedStandings = null;
     this.stateVersionValue += 1;
   }
 
@@ -280,7 +284,9 @@ export class ScoreRaceEngine {
     const correct = input.choice === player.question.correctChoice;
     const points = correct ? 1 : 0;
     player.score += points;
-    if (points !== 0) this.cachedStandings = null;
+    // Answered and roundNumber are public standings fields too, so wrong
+    // answers must invalidate the cache just like score changes do.
+    this.cachedStandings = null;
     player.answeredCount += 1;
     player.feedbackUntil = input.receivedAt + this.feedbackDelayMs;
     player.lastAnswer = { choice: input.choice, correct, points };

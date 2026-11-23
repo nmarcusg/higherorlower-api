@@ -205,6 +205,20 @@ describe('PVP_SCORE_RACE', () => {
     expect(engine.standings()).toEqual([expect.objectContaining({ actorId: 'guest', score: 0, rank: 1 })]);
   });
 
+  it('invalidates cached standings for wrong answers and question advancement', () => {
+    const engine = race();
+    engine.sweep(0);
+    const state = engine.stateFor('host', 0);
+    const wrong = correctFor(state.question!) === 'HIGHER' ? 'LOWER' : 'HIGHER';
+    engine.standings(); // populate cache before the zero-point answer
+
+    engine.answer({ actorId: 'host', questionId: state.question!.id, choice: wrong, requestId: 'wrong', receivedAt: 100 });
+    expect(engine.standings().find((entry) => entry.actorId === 'host')).toMatchObject({ score: 0, answered: true, roundNumber: 2 });
+
+    engine.sweep(200);
+    expect(engine.standings().find((entry) => entry.actorId === 'host')).toMatchObject({ answered: false, roundNumber: 2 });
+  });
+
   it('finishes at the fixed match deadline and saves scores', () => {
     const engine = race();
     engine.sweep(0);
