@@ -94,9 +94,9 @@ function tmdbFetch(): FetchLike {
 }
 
 const STEAMSPY = {
-  '10': { name: 'Game A', ccu: 1000, positive: 900, negative: 100 },
-  '20': { name: 'Game B', ccu: 2000, positive: 40, negative: 20 },
-  '30': { name: 'Game C', ccu: 0, positive: 100, negative: 0 },
+  '10': { appid: 10, name: 'Game A', ccu: 1000, positive: 900, negative: 100 },
+  '20': { appid: 20, name: 'Game B', ccu: 2000, positive: 40, negative: 20 },
+  '30': { appid: 30, name: 'Game C', ccu: 0, positive: 100, negative: 0 },
 };
 
 function steamSpyFetch(): FetchLike {
@@ -237,10 +237,21 @@ describe('provider adapters', () => {
   it('maps SteamSpy rating and player count without inventing source years', async () => {
     const rating = await buildProviderDataset('game-rating', context(steamSpyFetch()));
     expect(rating.items.map((entry) => entry.name)).toEqual(['Game A', 'Game B', 'Game C']);
+    expect(rating.items.map((entry) => entry.imageUrl)).toEqual([
+      'https://cdn.akamai.steamstatic.com/steam/apps/10/header.jpg',
+      'https://cdn.akamai.steamstatic.com/steam/apps/20/header.jpg',
+      'https://cdn.akamai.steamstatic.com/steam/apps/30/header.jpg',
+    ]);
     expect(rating.items.every((entry) => entry.sourceYear === null)).toBe(true);
+    expect(rating.items.map((entry) => entry.value)).toEqual([90, 67, 100]);
 
     const players = await buildProviderDataset('game-player-count', context(steamSpyFetch()));
     expect(players.items.map((entry) => entry.name)).toEqual(['Game B', 'Game A']);
+    expect(players.items.map((entry) => entry.imageUrl)).toEqual([
+      'https://cdn.akamai.steamstatic.com/steam/apps/20/header.jpg',
+      'https://cdn.akamai.steamstatic.com/steam/apps/10/header.jpg',
+    ]);
+    expect(players.items.map((entry) => entry.value)).toEqual([2000, 1000]);
     expect(players.items.every((entry) => entry.sourceYear === null)).toBe(true);
   });
 

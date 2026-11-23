@@ -5,6 +5,7 @@ import { buildMetrikaItems } from './metrika';
 import { buildMonthlyListenersSnapshotItems } from './monthly-listeners-snapshot';
 import { buildDecapiItems } from './decapi';
 import { categoryDefinition } from './definitions';
+import { approvedMetricIdentities } from './provider-identities';
 import { normalizeItemName } from '../playsets/validation';
 
 /**
@@ -65,6 +66,46 @@ export class ProviderError extends Error {
 const TMDB_HOST = 'https://api.themoviedb.org';
 const TMDB_IMAGE_HOST = 'https://image.tmdb.org';
 const STEAMSPY_HOST = 'https://steamspy.com';
+
+/** Fetch current Twitch avatar URLs for the approved roster in one Helix call. */
+async function twitchAvatarUrls(ctx: ProviderContext, logins: string[]): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (!ctx.twitchClientId || !ctx.twitchClientSecret || logins.length === 0) return result;
+  try {
+    const tokenParams = new URLSearchParams({
+      client_id: ctx.twitchClientId,
+      client_secret: ctx.twitchClientSecret,
+      grant_type: 'client_credentials',
+    });
+    const token = asRecord(await readJson(ctx, `https://id.twitch.tv/oauth2/token?${tokenParams}`, { method: 'POST' }));
+    if (typeof token?.access_token !== 'string') return result;
+    const params = new URLSearchParams();
+    for (const login of logins) params.append('login', login);
+    const body = asRecord(await readJson(ctx, `https://api.twitch.tv/helix/users?${params}`, {
+      headers: { 'Client-Id': ctx.twitchClientId, Authorization: `Bearer ${token.access_token}` },
+    }));
+    if (!Array.isArray(body?.data)) return result;
+    for (const raw of body.data) {
+      const user = asRecord(raw);
+      if (typeof user?.login !== 'string' || typeof user.profile_image_url !== 'string') continue;
+      try {
+        const url = new URL(user.profile_image_url);
+        if (url.protocol === 'https:' && url.hostname === 'static-cdn.jtvnw.net') {
+          result.set(user.login.toLowerCase(), url.href);
+        }
+      } catch { /* ignore malformed optional image */ }
+    }
+  } catch {
+    // Images are optional. A Helix image outage must not fail metric refresh.
+  }
+  return result;
+}
+const STEAM_CDN_HOST = 'https://cdn.akamai.steamstatic.com/steam/apps';
+
+/** Stable Steam store header image, derived only from SteamSpy's numeric app ID. */
+function steamHeaderUrl(appId: number): string {
+  return `${STEAM_CDN_HOST}/${appId}/header.jpg`;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null
@@ -270,6 +311,7 @@ async function buildMovieRevenue(ctx: ProviderContext): Promise<ProviderDataset>
 }
 
 interface SteamSpyEntry {
+  appId: number;
   name: string;
   ccu: number;
   positive: number;
@@ -285,12 +327,15 @@ async function steamSpyEntries(ctx: ProviderContext): Promise<SteamSpyEntry[]> {
   for (const value of Object.values(payload)) {
     const row = asRecord(value);
     if (!row) continue;
+    const appId = typeof row.appid === 'number' && Number.isSafeInteger(row.appid) && row.appid > 0
+      ? row.appid
+      : null;
     const name = typeof row.name === 'string' ? row.name : null;
     const ccu = typeof row.ccu === 'number' ? row.ccu : null;
     const positive = typeof row.positive === 'number' ? row.positive : 0;
     const negative = typeof row.negative === 'number' ? row.negative : 0;
-    if (!name || ccu === null) continue;
-    entries.push({ name, ccu, positive, negative });
+    if (!name || appId === null || ccu === null) continue;
+    entries.push({ appId, name, ccu, positive, negative });
   }
   return entries;
 }
@@ -301,7 +346,7 @@ async function buildGameRating(ctx: ProviderContext): Promise<ProviderDataset> {
     .map((entry) => {
       const total = entry.positive + entry.negative;
       const percentage = total === 0 ? 0 : (entry.positive / total) * 100;
-      return { name: entry.name, value: Math.round(percentage) };
+      return { appId: entry.appId, name: entry.name, value: Math.round(percentage) };
     })
     .slice(0, ctx.maxItems);
 
@@ -311,7 +356,7 @@ async function buildGameRating(ctx: ProviderContext): Promise<ProviderDataset> {
       name: entry.name,
       value: entry.value,
       displayValue: `${entry.value}% positive`,
-      imageUrl: null,
+      imageUrl: steamHeaderUrl(entry.appId),
       sourceLabel: 'SteamSpy positive reviews',
       sourceYear: null,
     })),
@@ -330,7 +375,7 @@ async function buildGamePlayerCount(ctx: ProviderContext): Promise<ProviderDatas
       name: entry.name,
       value: entry.ccu,
       displayValue: `${entry.ccu.toLocaleString('en-US')} previous-day peak`,
-      imageUrl: null,
+      imageUrl: steamHeaderUrl(entry.appId),
       sourceLabel: 'SteamSpy previous-day peak concurrent users',
       sourceYear: null,
     })),
@@ -407,6 +452,10 @@ function buildMusicSnapshot(categoryId: 'music-album-count' | 'music-album-relea
     const date = categoryId === 'music-album-release-date' ? releaseDate(row.displayValue) : null;
     const value = categoryId === 'music-album-release-date' ? (date ? epochDays(date) : null) : row.value;
     if (!row.name || value === null || !Number.isFinite(value)) continue;
+    // Album-count snapshots include Commons artwork with per-file credits, but
+    // the persisted game-item/API contract cannot expose that attribution yet.
+    // Keep those images out of public gameplay until the attribution field is
+    // carried end-to-end.
     items.push({ name: row.name, value, displayValue: row.displayValue, imageUrl: categoryId === 'music-album-count' ? null : row.imageUrl || null, sourceLabel: `MusicBrainz snapshot ${snapshot.generatedAt.slice(0, 10)}`, sourceYear: yearOf(date) });
     if (items.length >= ctx.maxItems) break;
   }
@@ -435,7 +484,16 @@ export async function buildProviderDataset(
     case 'music-album-release-date': return buildMusicSnapshot(categoryId, ctx);
     case 'twitch-followers': {
       const result = await buildDecapiItems(ctx);
-      return { ...datasetFor(categoryId, result.items), collectedAt: result.collectedAt };
+      const approved = approvedMetricIdentities('twitch-followers');
+      const loginByName = new Map(approved.map((identity) => [identity.name, identity.identifier]));
+      const logins = result.items.map((item) => loginByName.get(item.name)).filter((login): login is string => Boolean(login));
+      const liveImages = await twitchAvatarUrls(ctx, logins);
+      const imageByName = new Map(approved.map((identity) => [identity.name, identity.imageUrl]));
+      const items = result.items.map((item) => ({
+        ...item,
+        imageUrl: liveImages.get(loginByName.get(item.name)?.toLowerCase() ?? '') ?? imageByName.get(item.name) ?? null,
+      }));
+      return { ...datasetFor(categoryId, items), collectedAt: result.collectedAt };
     }
     case 'music-monthly-listeners': {
       if (!ctx.metrikaApiToken && ctx.monthlyListenersSnapshotPath) {
