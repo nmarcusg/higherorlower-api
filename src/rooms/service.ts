@@ -152,6 +152,8 @@ function buildState(
   const status = session.status as RoomStatus;
   // Lobbies only list people who are still in the room; match views keep the
   // full history so standings can show who forfeited or left.
+  // Internal bookkeeping (device ids) must never reach a client payload.
+  const { deviceIds: _deviceIds, ...publicSettings } = settings as RoomSettings & { deviceIds?: Record<string, string> };
   const visibleResults = status === 'LOBBY'
     ? session.results.filter((result) => result.status === 'ACTIVE')
     : session.results;
@@ -195,7 +197,7 @@ function buildState(
       maxPlayers: settings.maxPlayers,
       current: active.length,
     },
-    settings,
+    settings: publicSettings,
     createdAt: session.createdAt.toISOString(),
     startedAt: session.startedAt ? session.startedAt.toISOString() : null,
     finishedAt: session.finishedAt ? session.finishedAt.toISOString() : null,
