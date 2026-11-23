@@ -59,6 +59,17 @@ export const createRoomSchema = createRoomBaseSchema.superRefine((value, ctx) =>
   }
 });
 
+/** Host-only lobby edits; same field rules as create, all optional. */
+export const updateRoomSettingsSchema = z
+  .object({
+    mode: z.enum(['PVP_SPEED', 'PVP_SCORE_RACE', 'PVP_SPEED_STREAK', 'PVP_SPEED_HP']).optional(),
+    playsetId: identifier.optional(),
+    matchDurationMinutes: z.number().int().min(1).max(15).optional(),
+    roundCount: z.number().int().min(5).max(30).optional(),
+    answerTimeSeconds: z.union([z.literal(3), z.literal(5), z.literal(10), z.literal(15)]).optional(),
+  })
+  .strict();
+
 export const joinRoomSchema = z
   .object({
     code: roomCode,
@@ -77,6 +88,7 @@ export const socketAnswerSchema = z
   .strict();
 
 export type CreateRoomBody = z.infer<typeof createRoomSchema>;
+export type UpdateRoomSettingsBody = z.infer<typeof updateRoomSettingsSchema>;
 export type JoinRoomBody = z.infer<typeof joinRoomSchema>;
 export type KickPlayerBody = z.infer<typeof kickPlayerSchema>;
 export type SocketAnswerBody = z.infer<typeof socketAnswerSchema>;

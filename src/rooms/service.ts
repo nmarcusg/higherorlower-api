@@ -13,7 +13,7 @@ import {
   type RoomMode,
   type RoomSettings,
 } from './presets';
-import type { CreateRoomBody, JoinRoomBody } from './schemas';
+import type { CreateRoomBody, JoinRoomBody, UpdateRoomSettingsBody } from './schemas';
 
 const MS_PER_DAY = 86_400_000;
 const MAX_CODE_ATTEMPTS = 6;
@@ -342,6 +342,65 @@ async function cancelExpiredRoom(
   now: number,
 ): Promise<void> {
   await prisma.$transaction((tx) => cancelRoomInTransaction(tx, sessionId, now));
+}
+
+/** Host-only edits while the room is still a lobby. Recomputes the preset. */
+export async function updateRoomSettings(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  input: UpdateRoomSettingsBody,
+  now = Date.now(),
+): Promise<RoomStateView> {
+  const session = await prisma.gameSession.findUnique({ where: { id: sessionId } });
+  if (!session || session.kind !== 'ROOM') throw ApiError.notFound('Room not found.');
+  if (session.hostTokenHash !== tokenHash) throw ApiError.forbidden('Only the host can change room settings.');
+  if (session.status !== 'LOBBY') {
+    throw ApiError.conflict('Room settings are locked once the match starts.', 'ROOM_ALREADY_STARTED');
+  }
+
+  const current = (session.settings && typeof session.settings === 'object' && !Array.isArray(session.settings)
+    ? session.settings
+    : {}) as Record<string, unknown>;
+  const mode = (input.mode ?? session.mode) as RoomMode;
+  const preset = presetForMode(mode);
+  const currentMinutes = Math.round(Number(current.matchDurationMs ?? preset.matchDurationMs) / 60_000) || 5;
+  const currentSeconds = Math.round(Number(current.roundDurationMs ?? preset.roundDurationMs) / 1_000) || 15;
+  const settings: RoomSettings = mode === 'PVP_SCORE_RACE'
+    ? { ...preset, matchDurationMs: (input.matchDurationMinutes ?? currentMinutes) * 60_000 }
+    : {
+        ...preset,
+        roundCount: input.roundCount ?? Number(current.roundCount ?? preset.roundCount),
+        roundDurationMs: (input.answerTimeSeconds ?? currentSeconds) * 1_000,
+      };
+
+  let playsetId = session.playsetId;
+  let snapshot = session.snapshot;
+  if (input.playsetId && input.playsetId !== session.playsetId) {
+    const content = await loadSessionContent(prisma, input.playsetId);
+    if (!content) throw ApiError.notFound('Playset not found or not available.');
+    playsetId = content.playsetId;
+    snapshot = {
+      playsetId: content.playsetId,
+      revision: content.revision,
+      title: content.title,
+      metricName: content.metricName,
+      metricUnit: content.metricUnit,
+      items: [],
+      pendingStart: true,
+    } as unknown as typeof session.snapshot;
+  }
+
+  await prisma.gameSession.update({
+    where: { id: sessionId },
+    data: {
+      mode,
+      playsetId,
+      settings: settings as unknown as Prisma.InputJsonValue,
+      snapshot: (snapshot ?? {}) as Prisma.InputJsonValue,
+    },
+  });
+  return getRoomState(prisma, sessionId, tokenHash, now);
 }
 
 export async function createRoom(

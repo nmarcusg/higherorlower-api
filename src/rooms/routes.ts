@@ -9,6 +9,7 @@ import {
   joinRoomSchema,
   kickPlayerSchema,
   roomIdParamSchema,
+  updateRoomSettingsSchema,
 } from './schemas';
 import {
   createRoom,
@@ -19,6 +20,7 @@ import {
   kickPlayer,
   leaveRoom,
   startRoom,
+  updateRoomSettings,
 } from './service';
 import type { RoomRuntime } from './runtime';
 import { createRematch, leaveFinishedRoom } from './postmatch';
@@ -108,6 +110,22 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
         const { id } = roomIdParamSchema.parse(req.params);
         const state = await createRematch(prisma, id, tokenHashOf(res), Date.now(), env.gameTokenTtlDays);
         roomRuntime?.handleRematch(id, state);
+        res.json(state);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/:id/settings',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        const body = updateRoomSettingsSchema.parse(req.body);
+        const state = await updateRoomSettings(prisma, id, tokenHashOf(res), body);
         res.json(state);
       } catch (err) {
         next(err);
