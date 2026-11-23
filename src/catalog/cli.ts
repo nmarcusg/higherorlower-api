@@ -1,5 +1,5 @@
 import '../bootstrap-env';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { loadEnv } from '../env';
 import { CATEGORY_DEFINITIONS } from './definitions';
 import { popular200Selection } from './cli-options';
@@ -154,17 +154,25 @@ async function compressImages(argv: string[]): Promise<number> {
       bucket: env.catalogImagesBucket,
       timeoutMs,
     });
-    let updated = 0;
+    const updates: Array<{ id: string; imageUrl: string }> = [];
     for (let i = 0; i < items.length; i += 1) {
       const nextUrl = result.items[i].imageUrl;
       if (nextUrl && nextUrl !== items[i].imageUrl) {
-        await prisma.playsetItem.update({
-          where: { id: items[i].id },
-          data: { imageUrl: nextUrl },
-        });
-        updated += 1;
+        updates.push({ id: items[i].id, imageUrl: nextUrl });
       }
     }
+    const BATCH_SIZE = 200;
+    for (let i = 0; i < updates.length; i += BATCH_SIZE) {
+      const batch = updates.slice(i, i + BATCH_SIZE);
+      const values = batch.map((entry) => Prisma.sql`(${entry.id}::text, ${entry.imageUrl}::text)`);
+      await prisma.$executeRaw`
+        UPDATE "playset_items" AS item
+        SET "imageUrl" = v.image_url
+        FROM (VALUES ${Prisma.join(values)}) AS v(id, image_url)
+        WHERE item."id" = v.id
+      `;
+    }
+    const updated = updates.length;
     const savedKb = Math.round(result.savedBytes / 1024);
     process.stdout.write(
       `Compressed ${result.compressedCount} unique image(s), updated ${updated} item(s), saved ${savedKb} KiB (${result.failedCount} failed).\n`,
