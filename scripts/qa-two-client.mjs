@@ -90,12 +90,17 @@ await new Promise((resolve, reject) => {
 
 // ── D5: host sees the joiner over the socket ─────────────────────────────────
 const joinedAt = Date.now();
+// Subscribe before the join request: the broadcast can land before the HTTP
+// response resolves, and socket.io does not replay missed events.
+const joinerSeen = waitFor(hostSocket, (s) => (s?.players?.length ?? 0) >= 2, 'host room:state with 2 players')
+  .then((state) => ({ ok: true, state }))
+  .catch((error) => ({ ok: false, error }));
 const guest = (await request('/api/v1/rooms/join', { method: 'POST', body: { code: host.roomCode, nickname: 'QAGuest' } })).json;
-try {
-  const state = await waitFor(hostSocket, (s) => (s?.players?.length ?? 0) >= 2, 'host room:state with 2 players');
-  check('D5', 'host receives joiner without polling', true, `${Date.now() - joinedAt} ms, players=${state.players.length}`);
-} catch (error) {
-  check('D5', 'host receives joiner without polling', false, error.message);
+const seen = await joinerSeen;
+if (seen.ok) {
+  check('D5', 'host receives joiner without polling', true, `${Date.now() - joinedAt} ms, players=${seen.state.players.length}`);
+} else {
+  check('D5', 'host receives joiner without polling', false, seen.error.message);
 }
 
 const guestSocket = connect(guest);

@@ -70,7 +70,7 @@ Test data: the seeded `test` playset (`8155ad17-fbe3-42b7-8ee1-0bb833a6da36`) an
 | D2 | Guest: paste code → Join | Loading copy says "Joining room…"; both land in the same room |
 | D3 | Guest: tick spectator → Watch room | Read-only view; no questions/answers |
 | D4 | Host lobby → Copy code | Clipboard has the room code, button shows "Copied" |
-| D5 | Guest joins while host is in lobby | Host's player list updates within ~2 s without refresh |
+| D5 | Guest joins while host is in lobby | Host's player list updates within ~2 s without refresh. Automated: `node scripts/qa-two-client.mjs` check `D5` (socket push, no polling) |
 | D6 | Refresh the host tab | Reconnects to the same room (no "Room unavailable") |
 | D7 | Open an unrelated stale room link | "Room unavailable" with a return link (truthful, not a flash) |
 | D8 | Start with 1 player / with 2 players | Blocked with "Waiting for another player" / starts |
@@ -98,7 +98,7 @@ Test data: the seeded `test` playset (`8155ad17-fbe3-42b7-8ee1-0bb833a6da36`) an
 | F1 | Match ends | Final score stays (does not reset to 0 after seconds) |
 | F2 | Leaderboard after finish | Status text reads "Match finished" |
 | F3 | Results screen buttons | Only the upper-left Leave remains; no duplicate "Back to lobby" |
-| F4 | Host: Rematch | New LOBBY opens in the same tab, same room code, host present |
+| F4 | Host: Rematch | New LOBBY opens in the same tab, same room code, host present. Automated: `scripts/qa-two-client.mjs` checks `F4`–`F7` |
 | F5 | Guest during F4 | Guest follows automatically to the new lobby (no "disconnected") |
 | F6 | Copy the old URL after rematch | Old session shows finished/ended state, not a broken room |
 | F7 | Rematch from a non-host | Button absent/denied |
