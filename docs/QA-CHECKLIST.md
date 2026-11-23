@@ -73,6 +73,7 @@ Test data: the seeded `test` playset (`8155ad17-fbe3-42b7-8ee1-0bb833a6da36`) an
 | D5 | Guest joins while host is in lobby | Host's player list updates within ~2 s without refresh. Automated: `node scripts/qa-two-client.mjs` check `D5` (socket push, no polling) |
 | D6 | Refresh the host tab | Reconnects to the same room (no "Room unavailable") |
 | D7 | Open an unrelated stale room link | "Room unavailable" with a return link (truthful, not a flash) |
+| D9 | Guest leaves the lobby | Host's list drops them immediately (no ghost row). Automated: `scripts/qa-spectator-flow.mjs` `QA-25` |
 | D8 | Start with 1 player / with 2 players | Blocked with "Waiting for another player" / starts |
 
 ## E. Multiplayer — gameplay (run per mode: Speed, Streak, HP, Score Race)
@@ -88,7 +89,7 @@ Test data: the seeded `test` playset (`8155ad17-fbe3-42b7-8ee1-0bb833a6da36`) an
 | E7 | Player eliminated (HP mode) | Row dimmed + "Eliminated" |
 | E8 | HP mode | HP bar renders for the player, mirrors Time Attack styling |
 | E9 | Speed/Streak timer ends | Match finishes; standings persist |
-| E10 | Spectator during a live round | Sees scores/stats only, never questions |
+| E10 | Spectator during a live round | Sees the same question card; the next value and correct answer only at reveal. Automated: `scripts/qa-spectator-flow.mjs` `QA-26` |
 | E11 | Second tab with the same invitation link | Each tab keeps its own room identity |
 
 ## F. End of match & rematch
@@ -99,7 +100,7 @@ Test data: the seeded `test` playset (`8155ad17-fbe3-42b7-8ee1-0bb833a6da36`) an
 | F2 | Leaderboard after finish | Status text reads "Match finished" |
 | F3 | Results screen buttons | Only the upper-left Leave remains; no duplicate "Back to lobby" |
 | F4 | Host: Rematch | New LOBBY opens in the same tab, same room code, host present. Automated: `scripts/qa-two-client.mjs` checks `F4`–`F7` |
-| F5 | Guest during F4 | Guest follows automatically to the new lobby (no "disconnected") |
+| F5 | Guest during F4 | Guest follows automatically to the new lobby (no "disconnected"). Spectators follow too. Automated: `scripts/qa-spectator-flow.mjs` `QA-24a/QA-24b` |
 | F6 | Copy the old URL after rematch | Old session shows finished/ended state, not a broken room |
 | F7 | Rematch from a non-host | Button absent/denied |
 | F8 | Rematch after the 30-minute window | Clear "rematch window has expired" error |
