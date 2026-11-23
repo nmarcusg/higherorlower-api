@@ -144,38 +144,57 @@ async function compressImages(argv: string[]): Promise<number> {
   const timeoutMs = optionValue(argv, '--timeout-ms') ? Number(optionValue(argv, '--timeout-ms')) : 15_000;
   const prisma = new PrismaClient();
   try {
-    const items = await prisma.playsetItem.findMany({
+    const bucket = env.catalogImagesBucket ?? 'catalog-images';
+    const managedPrefix = `${env.supabase.url.replace(/\/+$/, '')}/storage/v1/object/public/${bucket}/`;
+    const allItems = await prisma.playsetItem.findMany({
       where: { imageUrl: { not: null } },
       select: { id: true, imageUrl: true },
     });
-    const result = await ingestCatalogImages(items, {
-      supabaseUrl: env.supabase.url,
-      supabaseSecretKey: env.supabase.secretKey,
-      bucket: env.catalogImagesBucket,
-      timeoutMs,
-    });
-    const updates: Array<{ id: string; imageUrl: string }> = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const nextUrl = result.items[i].imageUrl;
-      if (nextUrl && nextUrl !== items[i].imageUrl) {
-        updates.push({ id: items[i].id, imageUrl: nextUrl });
+    const pending = allItems.filter((item) => item.imageUrl && !item.imageUrl.startsWith(managedPrefix));
+    process.stdout.write(`Found ${allItems.length} items with images (${pending.length} pending compression).\n`);
+
+    let totalCompressed = 0;
+    let totalSavedBytes = 0;
+    let totalFailed = 0;
+    let totalUpdated = 0;
+
+    const CHUNK_SIZE = 100;
+    for (let offset = 0; offset < pending.length; offset += CHUNK_SIZE) {
+      const chunk = pending.slice(offset, offset + CHUNK_SIZE);
+      const result = await ingestCatalogImages(chunk, {
+        supabaseUrl: env.supabase.url,
+        supabaseSecretKey: env.supabase.secretKey,
+        bucket,
+        timeoutMs,
+      });
+      const updates: Array<{ id: string; imageUrl: string }> = [];
+      for (let i = 0; i < chunk.length; i += 1) {
+        const nextUrl = result.items[i].imageUrl;
+        if (nextUrl && nextUrl !== chunk[i].imageUrl) {
+          updates.push({ id: chunk[i].id, imageUrl: nextUrl });
+        }
       }
+      if (updates.length > 0) {
+        const values = updates.map((entry) => Prisma.sql`(${entry.id}::text, ${entry.imageUrl}::text)`);
+        await prisma.$executeRaw`
+          UPDATE "playset_items" AS item
+          SET "imageUrl" = v.image_url
+          FROM (VALUES ${Prisma.join(values)}) AS v(id, image_url)
+          WHERE item."id" = v.id
+        `;
+      }
+      totalCompressed += result.compressedCount;
+      totalSavedBytes += result.savedBytes;
+      totalFailed += result.failedCount;
+      totalUpdated += updates.length;
+      process.stdout.write(
+        `Progress ${Math.min(offset + CHUNK_SIZE, pending.length)}/${pending.length}: updated ${updates.length} (saved ${Math.round(result.savedBytes / 1024)} KiB, ${result.failedCount} failed)\n`,
+      );
     }
-    const BATCH_SIZE = 200;
-    for (let i = 0; i < updates.length; i += BATCH_SIZE) {
-      const batch = updates.slice(i, i + BATCH_SIZE);
-      const values = batch.map((entry) => Prisma.sql`(${entry.id}::text, ${entry.imageUrl}::text)`);
-      await prisma.$executeRaw`
-        UPDATE "playset_items" AS item
-        SET "imageUrl" = v.image_url
-        FROM (VALUES ${Prisma.join(values)}) AS v(id, image_url)
-        WHERE item."id" = v.id
-      `;
-    }
-    const updated = updates.length;
-    const savedKb = Math.round(result.savedBytes / 1024);
+
+    const savedKb = Math.round(totalSavedBytes / 1024);
     process.stdout.write(
-      `Compressed ${result.compressedCount} unique image(s), updated ${updated} item(s), saved ${savedKb} KiB (${result.failedCount} failed).\n`,
+      `Compressed ${totalCompressed} unique image(s), updated ${totalUpdated} item(s), saved ${savedKb} KiB (${totalFailed} failed).\n`,
     );
     return 0;
   } finally {

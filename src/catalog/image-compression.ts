@@ -245,11 +245,18 @@ export async function ingestCatalogImages<T extends { imageUrl: string | null }>
             continue;
           }
           const compressed = await compressImageLossless(Buffer.from(arrayBuffer), contentType);
-          const publicUrl = await uploader.upload(
-            `${compressed.sha256}.${compressed.extension}`,
-            compressed.buffer,
-            compressed.contentType,
-          );
+          const uploadTimeoutMs = Math.max(15_000, timeoutMs);
+          const publicUrl = await Promise.race([
+            uploader.upload(
+              `${compressed.sha256}.${compressed.extension}`,
+              compressed.buffer,
+              compressed.contentType,
+            ),
+            new Promise<never>((_, reject) => {
+              const uploadTimer = setTimeout(() => reject(new Error('Image upload timed out.')), uploadTimeoutMs);
+              uploadTimer.unref();
+            }),
+          ]);
           resolvedBySource.set(sourceUrl, publicUrl);
           compressedCount += 1;
           savedBytes += Math.max(0, compressed.originalBytes - compressed.compressedBytes);
