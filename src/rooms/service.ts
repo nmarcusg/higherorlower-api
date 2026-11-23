@@ -149,7 +149,13 @@ function buildState(
 ): RoomStateView {
   const settings = readRoomSettings(session);
   const active = session.results.filter((result) => result.status === 'ACTIVE' && result.role === 'PLAYER');
-  const players = [...session.results]
+  const status = session.status as RoomStatus;
+  // Lobbies only list people who are still in the room; match views keep the
+  // full history so standings can show who forfeited or left.
+  const visibleResults = status === 'LOBBY'
+    ? session.results.filter((result) => result.status === 'ACTIVE')
+    : session.results;
+  const players = [...visibleResults]
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))
     .map((result) => ({
       actorId: result.actorId,
@@ -165,7 +171,6 @@ function buildState(
       eliminationReason: result.eliminationReason,
       joinedAt: result.createdAt.toISOString(),
     }));
-  const status = session.status as RoomStatus;
 
   return {
     sessionId: session.id,

@@ -35,9 +35,13 @@ describe('room spectator runtime', () => {
     internals.socketOwner.set(spectator, { sessionId: room.sessionId, actorId: 'viewer', role: 'SPECTATOR' });
 
     const state = runtime.stateFor(room.sessionId, 'viewer', spectator) as unknown as Record<string, unknown>;
-    expect(state).not.toHaveProperty('question');
-    expect(JSON.stringify(state)).not.toContain('secret-');
-    expect(JSON.stringify(state)).not.toContain('question-secret');
+    // Spectators follow the same question card as players, but the next value
+    // and the correct answer stay hidden until the synchronized reveal.
+    const question = state.question as { id?: string; right?: Record<string, unknown> } | null;
+    expect(question?.id).toBe('question-secret');
+    expect(question?.right).not.toHaveProperty('value');
+    expect(question?.right).not.toHaveProperty('displayValue');
+    expect(JSON.stringify(state)).not.toContain('correctChoice');
     expect(state.players).toEqual(expect.arrayContaining([
       expect.objectContaining({ actorId: 'host', disconnectCount: 1, connected: false }),
     ]));

@@ -180,6 +180,7 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
           roomRuntime?.leavePostmatchActor(id, result.actorId);
         } else if (result.roomStatus === 'LOBBY' && result.isHost) {
           roomRuntime?.notifyLobbyLeave(id, result.actorId);
+          await roomRuntime?.notifyLobbyChanged(id);
         } else if (result.isHost) {
           // Host leave cancels the room and revokes the departing host, while
           // retaining the room/receipts for the remaining authorized players.
@@ -187,6 +188,7 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
           roomRuntime?.disconnectActor(id, result.actorId);
         } else {
           roomRuntime?.disconnectActor(id, result.actorId);
+          if (result.roomStatus === 'LOBBY') await roomRuntime?.notifyLobbyChanged(id);
         }
         res.json(result);
       } catch (err) {
@@ -205,6 +207,7 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
         const body = kickPlayerSchema.parse(req.body);
         const state = await kickPlayer(prisma, id, tokenHashOf(res), body.actorId);
         roomRuntime?.disconnectActor(id, body.actorId);
+        await roomRuntime?.notifyLobbyChanged(id);
         res.json(state);
       } catch (err) {
         next(err);

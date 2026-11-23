@@ -95,6 +95,8 @@ export interface WatchState {
   phase: EnginePhase; serverNow: number; stateVersion: number; roundNumber: number;
   totalRounds: number; roundClosesAt: number | null; matchEndsAt: number | null; phaseEndsAt: number | null;
   standings: StandingsEntry[];
+  /** Same question shape players see; the right value and answer stay hidden until REVEAL. */
+  question?: QuestionView | null;
 }
 
 export type SharedEngineMode = 'PVP_SPEED' | 'PVP_SPEED_STREAK' | 'PVP_SPEED_HP';
@@ -310,7 +312,35 @@ export class SpeedEngine {
       phaseEndsAt: this.phaseValue === 'COUNTDOWN' ? this.startsAtValue
         : this.phaseValue === 'QUESTION' ? this.questionValue?.closesAt ?? null
         : this.phaseValue === 'REVEAL' ? this.questionValue?.revealEndsAt ?? null : null,
-      standings: this.standings() };
+      standings: this.standings(), question: this.watchQuestionView() };
+  }
+
+  private watchQuestionView(): QuestionView | null {
+    const question = this.questionValue;
+    if (!question) return null;
+    const revealed = this.phaseValue === 'REVEAL' || this.phaseValue === 'FINISHED';
+    return {
+      id: question.id,
+      roundNumber: question.roundNumber,
+      left: {
+        id: question.left.id,
+        name: question.left.name,
+        displayValue: question.left.displayValue,
+        imageUrl: question.left.imageUrl,
+        attribution: question.left.attribution ?? null,
+      },
+      right: {
+        id: question.right.id,
+        name: question.right.name,
+        imageUrl: question.right.imageUrl,
+        attribution: question.right.attribution ?? null,
+        ...(revealed ? { value: question.right.value, displayValue: question.right.displayValue } : {}),
+      },
+      opensAt: question.opensAt,
+      closesAt: question.closesAt,
+      revealEndsAt: question.revealEndsAt,
+      ...(revealed ? { correctChoice: question.correctChoice } : {}),
+    };
   }
 
   get roundNumber(): number {

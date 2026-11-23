@@ -134,6 +134,32 @@ function safeRefreshError(err: unknown): string {
   return 'Provider refresh failed.';
 }
 
+function twitchItemKey(item: { name: string; sourceYear: number | null }): string {
+  return `${normalizeItemName(item.name).toLocaleLowerCase()}|${item.sourceYear ?? ''}`;
+}
+
+/** Keep an already vetted Twitch avatar when an optional enrichment request
+ * temporarily returns no image. New live/local vetted URLs always take priority.
+ */
+export function preserveTwitchImages<T extends { name: string; sourceYear: number | null; imageUrl: string | null }>(
+  incoming: T[],
+  previous: Array<{ name: string; sourceYear: number | null; imageUrl: string | null }>,
+): T[] {
+  const previousByKey = new Map<string, string>();
+  for (const item of previous) {
+    if (!item.imageUrl) continue;
+    try {
+      const url = new URL(item.imageUrl);
+      if (url.protocol === 'https:' && url.hostname === 'static-cdn.jtvnw.net') {
+        previousByKey.set(twitchItemKey(item), url.href);
+      }
+    } catch { /* ignore malformed historical image URLs */ }
+  }
+  return incoming.map((item) => item.imageUrl
+    ? item
+    : { ...item, imageUrl: previousByKey.get(twitchItemKey(item)) ?? null });
+}
+
 async function markRefreshFailed(
   prisma: PrismaClient,
   categoryId: string,
@@ -217,9 +243,13 @@ async function refreshOne(
       await tx.$queryRaw`SELECT id FROM playsets WHERE id = ${dataset.playsetId} FOR UPDATE`;
       const existing = await tx.playset.findUnique({
         where: { id: dataset.playsetId },
-        include: { items: { select: { sourceLabel: true } } },
+        include: { items: { select: { sourceLabel: true, name: true, sourceYear: true, imageUrl: true } } },
       });
       if (existing && !options.force && !isSyntheticPlayset(existing.items)) return 'skipped';
+
+      const itemsToWrite = categoryId === 'twitch-followers' && existing
+        ? preserveTwitchImages(prepared.items, existing.items)
+        : prepared.items;
 
       await tx.playset.upsert({
         where: { id: dataset.playsetId },
@@ -245,7 +275,7 @@ async function refreshOne(
       });
       await tx.playsetItem.deleteMany({ where: { playsetId: dataset.playsetId } });
       await tx.playsetItem.createMany({
-        data: prepared.items.map((item, index) => ({
+        data: itemsToWrite.map((item, index) => ({
           playsetId: dataset.playsetId,
           name: item.name,
           value: item.value,

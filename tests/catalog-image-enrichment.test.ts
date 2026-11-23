@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { buildProviderDataset, type FetchLike } from '../src/catalog/adapters';
+import { preserveTwitchImages } from '../src/catalog/refresh';
 
 describe('catalog image enrichment', () => {
+  it('preserves a vetted Twitch avatar when a forced refresh has no replacement image', () => {
+    const result = preserveTwitchImages(
+      [{ name: 'Streamer A', value: 123, imageUrl: null, sourceYear: null }],
+      [
+        { name: 'Streamer A', imageUrl: 'https://static-cdn.jtvnw.net/old.png', sourceYear: null },
+        { name: 'Streamer B', imageUrl: 'https://evil.example/track.png', sourceYear: null },
+      ],
+    );
+    expect(result[0]?.imageUrl).toBe('https://static-cdn.jtvnw.net/old.png');
+  });
+
   it('adds validated Twitch Helix avatars to DecAPI follower records', async () => {
     const fetch = (async (input: string) => {
       if (input.includes('/followcount/')) return { ok: true, status: 200, text: async () => '12345', json: async () => ({}) };

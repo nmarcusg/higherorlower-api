@@ -103,7 +103,7 @@ export interface CancelledRoomState {
   you: { actorId: string; nickname: string };
 }
 
-type RoomWatchState = WatchState & { readOnly?: true; you?: { actorId: string; nickname: string } | null; players?: unknown[]; question?: null };
+type RoomWatchState = WatchState & { readOnly?: true; you?: { actorId: string; nickname: string } | null; players?: unknown[] };
 
 const DEFAULT_TTL_MS = 7 * 86_400_000;
 const POSTMATCH_RETENTION_MS = 30 * 60_000;
@@ -621,6 +621,7 @@ export class RoomRuntime {
     return { sessionId: view.sessionId, mode: view.mode, rulesVersion: view.rulesVersion, readOnly: true,
       status: view.status, phase: view.phase, serverNow: now, stateVersion: 0,
       roundNumber: 0, totalRounds: 0, roundClosesAt: null, matchEndsAt: null, phaseEndsAt: null,
+      question: null,
       standings: view.players.filter((p) => p.role === 'PLAYER').map((p) => ({
         actorId: p.actorId, nickname: p.nickname, score: p.score, eliminated: p.eliminated,
         maxStreak: p.maxStreak, finalHp: p.finalHp,

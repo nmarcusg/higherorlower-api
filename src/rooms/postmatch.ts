@@ -39,6 +39,9 @@ export async function createRematch(
     if (member.actorId !== session.hostActorId) throw ApiError.forbidden('Only the host can create a rematch.');
     if (!session.roomCode) throw ApiError.conflict('This room no longer has a room code.', 'ROOM_NOT_JOINABLE');
     const eligible = session.results.filter((result) => result.role === 'PLAYER' && result.status === 'FINALIZED' && result.credentialExpiresAt.getTime() > now);
+    // Spectators follow the host's rematch too; without their credential in the
+    // successor room they would be stranded on "joining lobby".
+    const spectators = session.results.filter((result) => result.role === 'SPECTATOR' && result.credentialExpiresAt.getTime() > now);
     const host = eligible.find((result) => result.actorId === session.hostActorId);
     if (!host) throw ApiError.conflict('The host is not eligible for a rematch.', 'ROOM_NOT_JOINABLE');
     const id = randomUUID();
@@ -56,11 +59,18 @@ export async function createRematch(
       roomCode: code, settings: { ...settings, previousSessionId: sessionId } as Prisma.InputJsonValue,
       createdAt: new Date(now),
     } });
-    await tx.gameResult.createMany({ data: eligible.map((result) => ({
-      sessionId: id, actorId: result.actorId, userId: result.userId, nickname: result.nickname,
-      tokenHash: result.tokenHash, credentialExpiresAt, status: 'ACTIVE' as const,
-      score: 0, eliminated: false, createdAt: result.createdAt,
-    })) });
+    await tx.gameResult.createMany({ data: [
+      ...eligible.map((result) => ({
+        sessionId: id, actorId: result.actorId, userId: result.userId, nickname: result.nickname,
+        tokenHash: result.tokenHash, credentialExpiresAt, status: 'ACTIVE' as const, role: 'PLAYER' as const,
+        score: 0, eliminated: false, createdAt: result.createdAt,
+      })),
+      ...spectators.map((result) => ({
+        sessionId: id, actorId: result.actorId, userId: result.userId, nickname: result.nickname,
+        tokenHash: result.tokenHash, credentialExpiresAt, status: 'ACTIVE' as const, role: 'SPECTATOR' as const,
+        score: 0, eliminated: false, createdAt: result.createdAt,
+      })),
+    ] });
     return id;
   });
   return getRoomState(prisma, nextId, tokenHash, now);
