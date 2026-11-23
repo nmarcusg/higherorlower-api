@@ -49,12 +49,25 @@ export async function createRematch(
     const code = session.roomCode;
     delete settings.nextSessionId;
     delete settings.previousSessionId;
+    const prevSnapshot =
+      session.snapshot && typeof session.snapshot === 'object' && !Array.isArray(session.snapshot)
+        ? (session.snapshot as Record<string, unknown>)
+        : {};
+    const lobbySnapshot: Record<string, unknown> = {
+      playsetId: typeof prevSnapshot.playsetId === 'string' ? prevSnapshot.playsetId : session.playsetId,
+      ...(typeof prevSnapshot.title === 'string' ? { title: prevSnapshot.title } : {}),
+      ...(typeof prevSnapshot.metricName === 'string' ? { metricName: prevSnapshot.metricName } : {}),
+      ...(typeof prevSnapshot.metricUnit === 'string' ? { metricUnit: prevSnapshot.metricUnit } : {}),
+      ...(typeof prevSnapshot.revision === 'number' ? { revision: prevSnapshot.revision } : {}),
+      items: [],
+      pendingStart: true,
+    };
     await tx.gameSession.update({ where: { id: sessionId }, data: {
       roomCode: null, settings: { ...settingsObject(session.settings), nextSessionId: id } as Prisma.InputJsonValue,
     } });
     await tx.gameSession.create({ data: {
       id, playsetId: session.playsetId, mode: session.mode, kind: 'ROOM', status: 'LOBBY',
-      rulesVersion: session.rulesVersion, snapshot: { pendingStart: true },
+      rulesVersion: session.rulesVersion, snapshot: lobbySnapshot as Prisma.InputJsonValue,
       hostActorId: host.actorId, hostTokenHash: host.tokenHash, credentialExpiresAt,
       roomCode: code, settings: { ...settings, previousSessionId: sessionId } as Prisma.InputJsonValue,
       createdAt: new Date(now),

@@ -48,6 +48,7 @@ export interface RoomStateView {
   mode: RoomMode;
   rulesVersion: string;
   playsetId: string;
+  playsetTitle: string | null;
   hostActorId: string;
   you: {
     actorId: string;
@@ -91,10 +92,14 @@ export interface RoomResultsView {
   }>;
 }
 
-type SessionWithResults = Prisma.GameSessionGetPayload<{ include: { results: true } }>;
+type SessionWithResults = Prisma.GameSessionGetPayload<{ include: { results: true } }> & {
+  playset?: { title: string } | null;
+};
 type MembershipWithSession = Prisma.GameResultGetPayload<{
   include: { session: { include: { results: true } } };
-}>;
+}> & {
+  session: SessionWithResults;
+};
 type Tx = Prisma.TransactionClient;
 
 class RoomExpiredError extends Error {
@@ -155,6 +160,20 @@ function isLobbyExpired(session: SessionWithResults, now: number): boolean {
   return session.status === 'LOBBY' && lobbyExpiresAt(session) <= now;
 }
 
+function readPlaysetTitle(session: {
+  snapshot: Prisma.JsonValue;
+  playset?: { title?: string } | null;
+}): string | null {
+  const relationTitle = session.playset?.title?.trim();
+  if (relationTitle) return relationTitle;
+  const rawSnapshot = session.snapshot;
+  if (rawSnapshot && typeof rawSnapshot === 'object' && !Array.isArray(rawSnapshot)) {
+    const snapTitle = (rawSnapshot as Record<string, unknown>).title;
+    if (typeof snapTitle === 'string' && snapTitle.trim()) return snapTitle.trim();
+  }
+  return null;
+}
+
 function buildState(
   session: SessionWithResults,
   membership: MembershipWithSession,
@@ -197,6 +216,7 @@ function buildState(
     mode: session.mode as RoomMode,
     rulesVersion: session.rulesVersion,
     playsetId: session.playsetId,
+    playsetTitle: readPlaysetTitle(session),
     hostActorId: session.hostActorId,
     you: {
       actorId: membership.actorId,
@@ -327,7 +347,14 @@ async function loadMembership(
 ): Promise<MembershipWithSession> {
   const membership = await prisma.gameResult.findFirst({
     where: { sessionId, tokenHash },
-    include: { session: { include: { results: true } } },
+    include: {
+      session: {
+        include: {
+          results: true,
+          playset: { select: { title: true } },
+        },
+      },
+    },
   });
   if (!membership) {
     throw ApiError.forbidden('This game token does not belong to this room.');
@@ -396,6 +423,9 @@ export async function updateRoomSettings(
         roundCount: input.roundCount ?? Number(current.roundCount ?? preset.roundCount),
         roundDurationMs: (input.answerTimeSeconds ?? currentSeconds) * 1_000,
       };
+  if (current.deviceIds && typeof current.deviceIds === 'object' && !Array.isArray(current.deviceIds)) {
+    (settings as unknown as Record<string, unknown>).deviceIds = current.deviceIds;
+  }
 
   let playsetId = session.playsetId;
   let snapshot = session.snapshot;
