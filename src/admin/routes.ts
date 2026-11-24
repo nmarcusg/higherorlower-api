@@ -33,7 +33,7 @@ import {
   getAdminLiveOverview,
   lookupSession,
 } from './live';
-import { getAdminCatalogHealth } from './catalog';
+import { getAdminCatalogHealth, setAdminCatalogAccess } from './catalog';
 import {
   getAdminSystemOverview,
   grantStaffMember,
@@ -113,7 +113,7 @@ export function createAdminRouter({
   router.get('/moderation/queue', async (req, res, next) => {
     try {
       const q = paginationQuery
-        .extend({ tab: z.enum(['reports', 'flagged', 'recent']).default('reports') })
+        .extend({ tab: z.enum(['recent', 'reports', 'flagged']).default('recent') })
         .parse(req.query);
       res.json(await listModerationQueue(prisma, q));
     } catch (err) {
@@ -129,6 +129,7 @@ export function createAdminRouter({
           action: z.enum(['APPROVE', 'HIDE', 'REMOVE', 'RESTORE']),
           reason: reasonSchema,
           resolveOpenReports: z.boolean().optional(),
+          allowStaleOverride: z.boolean().optional(),
         })
         .strict()
         .parse(req.body);
@@ -139,6 +140,7 @@ export function createAdminRouter({
           action: body.action,
           reason: body.reason,
           resolveOpenReports: body.resolveOpenReports,
+          allowStaleOverride: body.allowStaleOverride,
           actorUserId,
           actorRole,
         }),
@@ -204,6 +206,22 @@ export function createAdminRouter({
             emptyToUndefined,
             z.enum(['UNREVIEWED', 'APPROVED', 'HIDDEN', 'REMOVED']).optional(),
           ),
+          sortBy: z.preprocess(
+            emptyToUndefined,
+            z
+              .enum([
+                'title',
+                'status',
+                'visibility',
+                'moderationState',
+                'items',
+                'reports',
+                'plays',
+                'updatedAt',
+              ])
+              .optional(),
+          ),
+          sortDir: z.preprocess(emptyToUndefined, z.enum(['asc', 'desc']).optional()),
         })
         .parse(req.query);
       res.json(await listAdminPlaysets(prisma, q));
@@ -495,6 +513,33 @@ export function createAdminRouter({
   router.get('/catalog', async (_req, res, next) => {
     try {
       res.json(await getAdminCatalogHealth(prisma, env));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/catalog/:categoryId/access', requireAdmin, async (req, res, next) => {
+    try {
+      const { categoryId } = z.object({ categoryId: z.string().min(1).max(64) }).parse(req.params);
+      const body = z
+        .object({
+          action: z.enum(['HIDE', 'RESTORE']),
+          allowStaleOverride: z.boolean().optional(),
+          reason: reasonSchema,
+        })
+        .strict()
+        .parse(req.body);
+      const { actorUserId, actorRole } = staffContextOf(res);
+      res.json(
+        await setAdminCatalogAccess(prisma, {
+          categoryId,
+          action: body.action,
+          allowStaleOverride: body.allowStaleOverride,
+          reason: body.reason,
+          actorUserId,
+          actorRole,
+        }),
+      );
     } catch (err) {
       next(err);
     }

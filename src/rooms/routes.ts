@@ -10,7 +10,9 @@ import {
   createRoomSchema,
   joinRoomSchema,
   kickPlayerSchema,
+  previewRoomQuerySchema,
   roomIdParamSchema,
+  setLobbyRoleSchema,
   transferHostSchema,
   updateRoomSettingsSchema,
 } from './schemas';
@@ -23,6 +25,8 @@ import {
   kickPlayer,
   leaveMatch,
   leaveRoom,
+  previewRoomByCode,
+  setLobbyRole,
   startRoomWithSeed,
   transferHostInLobby,
   updateRoomSettings,
@@ -104,6 +108,21 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
     }
   });
 
+  router.get('/preview', actorRateLimit(env, env.rateLimit.readMax), async (req, res, next) => {
+    try {
+      const { code } = previewRoomQuerySchema.parse(req.query);
+      res.json(
+        await previewRoomByCode(
+          prisma,
+          code,
+          (sessionId) => roomRuntime?.previewLiveStats(sessionId) ?? null,
+        ),
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get(
     '/:id',
     requireGameToken,
@@ -159,6 +178,24 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
         const state = await updateRoomSettings(prisma, id, tokenHashOf(res), body);
         await roomRuntime?.notifyLobbyChanged(id);
         res.json(state);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:id/role',
+    requireGameToken,
+    actorRateLimit(env),
+    async (req, res, next) => {
+      try {
+        const { id } = roomIdParamSchema.parse(req.params);
+        const body = setLobbyRoleSchema.parse(req.body);
+        const result = await setLobbyRole(prisma, id, tokenHashOf(res), body.role);
+        roomRuntime?.syncLobbyParticipantRole(id, result.actorId, result.role, result.state);
+        await roomRuntime?.notifyLobbyChanged(id);
+        res.json(result.state);
       } catch (err) {
         next(err);
       }

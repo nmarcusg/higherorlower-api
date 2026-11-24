@@ -87,6 +87,24 @@ export const joinRoomSchema = z
   .strict();
 
 export const roomIdParamSchema = z.object({ id: roomId });
+export const previewRoomQuerySchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .transform((value) => value.toUpperCase())
+    .pipe(
+      z
+        .string()
+        .min(4)
+        .max(16)
+        .regex(/^[A-Z0-9]+$/, 'Invalid room code.'),
+    ),
+});
+export const setLobbyRoleSchema = z
+  .object({
+    role: z.enum(['PLAYER', 'SPECTATOR']),
+  })
+  .strict();
 export const kickPlayerSchema = z.object({ actorId }).strict();
 export const transferHostSchema = z.object({ actorId }).strict();
 export const socketAnswerSchema = z
@@ -100,6 +118,7 @@ export const socketAnswerSchema = z
 export type CreateRoomBody = z.infer<typeof createRoomSchema>;
 export type UpdateRoomSettingsBody = z.infer<typeof updateRoomSettingsSchema>;
 export type JoinRoomBody = z.infer<typeof joinRoomSchema>;
+export type SetLobbyRoleBody = z.infer<typeof setLobbyRoleSchema>;
 export type KickPlayerBody = z.infer<typeof kickPlayerSchema>;
 export type TransferHostBody = z.infer<typeof transferHostSchema>;
 export type SocketAnswerBody = z.infer<typeof socketAnswerSchema>;

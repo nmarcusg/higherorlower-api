@@ -131,8 +131,11 @@ export async function adminForceEndRoomAction(
   roomRuntime: RoomRuntime | undefined,
   input: { sessionId: string; reason: string; actorUserId: string; actorRole: StaffRole },
 ) {
-  const res = await adminForceEndRoom(prisma, input.sessionId);
-  roomRuntime?.closeRoom(input.sessionId, 'CANCELLED');
+  const res = await adminForceEndRoom(prisma, input.sessionId, { reason: input.reason });
+  roomRuntime?.closeRoom(input.sessionId, 'CANCELLED', {
+    endedBy: 'ADMIN',
+    endReason: input.reason,
+  });
   await writeAudit(prisma, {
     actorUserId: input.actorUserId,
     actorRole: input.actorRole,
@@ -157,7 +160,10 @@ export async function adminKickParticipantAction(
   },
 ) {
   const res = await adminKickParticipant(prisma, input.sessionId, input.actorId);
-  roomRuntime?.disconnectActor(input.sessionId, input.actorId);
+  roomRuntime?.disconnectActor(input.sessionId, input.actorId, {
+    kickedBy: 'ADMIN',
+    reason: input.reason,
+  });
   await roomRuntime?.notifyLobbyChanged(input.sessionId);
   await writeAudit(prisma, {
     actorUserId: input.actorUserId,

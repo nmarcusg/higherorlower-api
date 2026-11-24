@@ -21,7 +21,7 @@ export async function listAdminPayments(
   if (query.status) where.status = query.status;
   if (query.provider) where.provider = query.provider;
 
-  const [rows, total] = await prisma.$transaction([
+  const [rows, total, allSummaryRows] = await prisma.$transaction([
     prisma.payment.findMany({
       where,
       orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
@@ -29,7 +29,40 @@ export async function listAdminPayments(
       take: query.limit,
     }),
     prisma.payment.count({ where }),
+    prisma.payment.findMany({
+      select: { provider: true, status: true, amountMinor: true, currency: true },
+    }),
   ]);
+
+  let completedCount = 0;
+  let unmatchedCount = 0;
+  let pendingCount = 0;
+  let failedOrRefundedCount = 0;
+  let adminGrantCount = 0;
+  const revByCurrency = new Map<string, { currency: string; amountMinor: number; count: number }>();
+
+  for (const r of allSummaryRows) {
+    if (r.provider === 'ADMIN_GRANT') adminGrantCount += 1;
+    if (r.status === 'COMPLETED') {
+      completedCount += 1;
+      if (r.provider !== 'ADMIN_GRANT') {
+        const cur = revByCurrency.get(r.currency) ?? {
+          currency: r.currency,
+          amountMinor: 0,
+          count: 0,
+        };
+        cur.amountMinor += r.amountMinor;
+        cur.count += 1;
+        revByCurrency.set(r.currency, cur);
+      }
+    } else if (r.status === 'UNMATCHED') {
+      unmatchedCount += 1;
+    } else if (r.status === 'PENDING') {
+      pendingCount += 1;
+    } else if (r.status === 'FAILED' || r.status === 'REFUNDED') {
+      failedOrRefundedCount += 1;
+    }
+  }
 
   const userIds = [
     ...new Set(rows.map((r) => r.userId).filter((id): id is string => Boolean(id))),
@@ -46,6 +79,17 @@ export async function listAdminPayments(
     total,
     limit: query.limit,
     offset: query.offset,
+    summary: {
+      totalCount: allSummaryRows.length,
+      completedCount,
+      unmatchedCount,
+      pendingCount,
+      failedOrRefundedCount,
+      adminGrantCount,
+      revenueByCurrency: [...revByCurrency.values()].sort((a, b) =>
+        a.currency.localeCompare(b.currency),
+      ),
+    },
     payments: rows.map((p) => ({
       id: p.id,
       userId: p.userId,

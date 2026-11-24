@@ -42,7 +42,9 @@ export async function createRematch(
     // Spectators follow the host's rematch too; without their credential in the
     // successor room they would be stranded on "joining lobby".
     const spectators = session.results.filter((result) => result.role === 'SPECTATOR' && result.credentialExpiresAt.getTime() > now);
-    const host = eligible.find((result) => result.actorId === session.hostActorId);
+    const host =
+      eligible.find((result) => result.actorId === session.hostActorId) ??
+      spectators.find((result) => result.actorId === session.hostActorId && result.status === 'FINALIZED');
     if (!host) throw ApiError.conflict('The host is not eligible for a rematch.', 'ROOM_NOT_JOINABLE');
     const id = randomUUID();
     const credentialExpiresAt = new Date(now + ttlDays * MS_PER_DAY);
@@ -152,7 +154,7 @@ export async function transferLobbyHost(
     const livePresence = getLivePresence?.();
     const connected = livePresence?.connectedPlayerActorIds ?? connectedPlayerActorIds;
     if (connected.has(session.hostActorId)) return null;
-    const host = session.results.find((result) => result.actorId === session.hostActorId && result.role === 'PLAYER');
+    const host = session.results.find((result) => result.actorId === session.hostActorId);
     const confirmedAbsent = host?.status === 'ABANDONED' ||
       livePresence?.confirmedAbsentHostActorId === session.hostActorId;
     if (livePresence && !confirmedAbsent) return null;

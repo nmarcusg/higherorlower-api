@@ -13,7 +13,9 @@ export function isCategoryFresh(
   definition: CategoryDefinition,
   collectedAt: Date | null | undefined,
   now: number,
+  allowStaleOverride = false,
 ): boolean {
+  if (allowStaleOverride) return true;
   if (!Object.hasOwn(FRESHNESS_MAX_AGE_BY_ID, definition.id)) return true;
   const maxAgeMs = FRESHNESS_MAX_AGE_BY_ID[definition.id];
   const time = collectedAt?.getTime();
@@ -30,6 +32,9 @@ export function freshnessDefinitionForPlayset(playsetId: string): CategoryDefini
 export async function isPlaysetFresh(tx: Prisma.TransactionClient, playsetId: string, now: number): Promise<boolean> {
   const definition = freshnessDefinitionForPlayset(playsetId);
   if (!definition) return true;
-  const category = await tx.category.findUnique({ where: { id: definition.id }, select: { lastRefreshedAt: true } });
-  return isCategoryFresh(definition, category?.lastRefreshedAt, now);
+  const category = await tx.category.findUnique({
+    where: { id: definition.id },
+    select: { lastRefreshedAt: true, allowStaleOverride: true },
+  });
+  return isCategoryFresh(definition, category?.lastRefreshedAt, now, Boolean(category?.allowStaleOverride));
 }

@@ -20,6 +20,7 @@ const MS_PER_DAY = 86_400_000;
 const MAX_CODE_ATTEMPTS = 6;
 
 export type RoomStatus = 'LOBBY' | 'RUNNING' | 'FINALIZING' | 'CANCELLED' | 'FINISHED';
+export type RoomEndedBy = 'HOST' | 'ADMIN' | 'EXPIRED';
 
 export function isForfeitedReason(reason: string | null | undefined): boolean {
   return reason === 'DISCONNECT_FORFEIT' || reason === 'MATCH_LEFT';
@@ -66,7 +67,40 @@ export interface RoomStateView {
   startedAt: string | null;
   finishedAt: string | null;
   expiresAt: string | null;
+  endedBy?: RoomEndedBy | null;
+  endReason?: string | null;
   serverNow: number;
+}
+
+export interface RoomPreviewView {
+  sessionId: string;
+  roomCode: string;
+  status: RoomStatus;
+  phase: string;
+  mode: RoomMode;
+  playsetId: string;
+  playsetTitle: string | null;
+  metricName: string | null;
+  hostNickname: string | null;
+  playerCount: number;
+  spectatorCount: number;
+  minPlayers: number;
+  maxPlayers: number;
+  joinableAsPlayer: boolean;
+  watchable: boolean;
+  endedBy: RoomEndedBy | null;
+  endReason: string | null;
+  settings: {
+    roundCount?: number;
+    answerTimeSeconds?: number;
+    matchDurationMinutes?: number;
+  };
+  currentRound: number;
+  totalRounds: number;
+  topScore: number | null;
+  leaders: Array<{ nickname: string; score: number; eliminated: boolean }>;
+  createdAt: string;
+  startedAt: string | null;
 }
 
 export interface RoomCredentialResult {
@@ -185,16 +219,39 @@ function buildState(
   // Lobbies only list people who are still in the room; match views keep the
   // full history so standings can show who forfeited or left.
   // Internal bookkeeping (device ids) must never reach a client payload.
-  const { deviceIds: _deviceIds, ...publicSettings } = settings as RoomSettings & { deviceIds?: Record<string, string> };
+  const {
+    deviceIds: _deviceIds,
+    endedBy: rawEndedBy,
+    endReason: rawEndReason,
+    ...publicSettings
+  } = settings as RoomSettings & {
+    deviceIds?: Record<string, string>;
+    endedBy?: RoomEndedBy | null;
+    endReason?: string | null;
+  };
+  const endedBy: RoomEndedBy | null =
+    status === 'CANCELLED'
+      ? rawEndedBy === 'ADMIN' || rawEndedBy === 'EXPIRED' || rawEndedBy === 'HOST'
+        ? rawEndedBy
+        : 'HOST'
+      : null;
+  const endReason: string | null =
+    status === 'CANCELLED' && typeof rawEndReason === 'string' && rawEndReason.trim()
+      ? rawEndReason.trim()
+      : null;
   const visibleResults = status === 'LOBBY'
     ? session.results.filter((result) => result.status === 'ACTIVE')
     : session.results;
+  const isParticipantHost = (result: { actorId: string; role: 'PLAYER' | 'SPECTATOR' }) =>
+    status === 'LOBBY' || status === 'FINISHED'
+      ? result.actorId === session.hostActorId
+      : result.role === 'PLAYER' && result.actorId === session.hostActorId;
   const players = [...visibleResults]
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.actorId.localeCompare(b.actorId))
     .map((result) => ({
       actorId: result.actorId,
       nickname: result.nickname,
-      isHost: result.role === 'PLAYER' && result.actorId === session.hostActorId,
+      isHost: isParticipantHost(result),
       status: result.status,
       score: result.score,
       maxStreak: result.maxStreak,
@@ -221,7 +278,7 @@ function buildState(
     you: {
       actorId: membership.actorId,
       nickname: membership.nickname,
-      isHost: membership.role === 'PLAYER' && membership.actorId === session.hostActorId,
+      isHost: isParticipantHost(membership),
       role: membership.role,
       eliminated: membership.eliminated,
       forfeited: isForfeitedReason(membership.eliminationReason),
@@ -229,7 +286,7 @@ function buildState(
     },
     players,
     capacity: {
-      minPlayers: settings.minPlayers,
+      minPlayers: Math.max(2, settings.minPlayers),
       maxPlayers: settings.maxPlayers,
       current: active.length,
     },
@@ -239,6 +296,7 @@ function buildState(
     finishedAt: session.finishedAt ? session.finishedAt.toISOString() : null,
     expiresAt:
       status === 'LOBBY' ? new Date(lobbyExpiresAt(session)).toISOString() : null,
+    ...(status === 'CANCELLED' ? { endedBy, endReason } : {}),
     serverNow: now,
   };
 }
@@ -271,6 +329,7 @@ async function loadStartContent(tx: Tx, playsetId: string, now: number): Promise
       AND "status" = 'PUBLISHED'
       AND "visibility" IN ('PUBLIC', 'UNLISTED')
       AND "moderationState" != 'REMOVED'
+      AND NOT ("id" LIKE 'system-%' AND "moderationState" = 'HIDDEN')
     FOR UPDATE
   `;
   if (!rows[0]) {
@@ -323,19 +382,43 @@ async function cancelRoomInTransaction(
   tx: Tx,
   sessionId: string,
   now: number,
-  revokeActorId?: string,
+  options?: { revokeActorId?: string; endedBy?: RoomEndedBy; endReason?: string | null },
 ): Promise<void> {
+  let nextSettings: Prisma.InputJsonValue | undefined;
+  if (options?.endedBy !== undefined || options?.endReason !== undefined) {
+    const existing =
+      typeof tx.gameSession?.findUnique === 'function'
+        ? await tx.gameSession.findUnique({
+            where: { id: sessionId },
+            select: { settings: true },
+          })
+        : null;
+    const prevSettings =
+      existing?.settings && typeof existing.settings === 'object' && !Array.isArray(existing.settings)
+        ? (existing.settings as Record<string, unknown>)
+        : {};
+    nextSettings = {
+      ...prevSettings,
+      endedBy: options.endedBy ?? 'HOST',
+      ...(options.endReason !== undefined ? { endReason: options.endReason } : {}),
+    } as Prisma.InputJsonValue;
+  }
+
   await tx.gameSession.updateMany({
     where: { id: sessionId, status: { in: ['LOBBY', 'RUNNING', 'FINALIZING'] } },
-    data: { status: 'CANCELLED', finishedAt: new Date(now) },
+    data: {
+      status: 'CANCELLED',
+      finishedAt: new Date(now),
+      ...(nextSettings !== undefined ? { settings: nextSettings } : {}),
+    },
   });
   await tx.gameResult.updateMany({
     where: { sessionId, status: 'ACTIVE' },
     data: { status: 'ABANDONED', finishedAt: new Date(now) },
   });
-  if (revokeActorId) {
+  if (options?.revokeActorId) {
     await tx.gameResult.updateMany({
-      where: { sessionId, actorId: revokeActorId },
+      where: { sessionId, actorId: options.revokeActorId },
       data: { credentialExpiresAt: new Date(now) },
     });
   }
@@ -392,7 +475,12 @@ async function cancelExpiredRoom(
   sessionId: string,
   now: number,
 ): Promise<void> {
-  await prisma.$transaction((tx) => cancelRoomInTransaction(tx, sessionId, now));
+  await prisma.$transaction((tx) =>
+    cancelRoomInTransaction(tx, sessionId, now, {
+      endedBy: 'EXPIRED',
+      endReason: 'This lobby expired due to inactivity.',
+    }),
+  );
 }
 
 /** Host-only edits while the room is still a lobby. Recomputes the preset. */
@@ -644,6 +732,179 @@ export async function joinRoom(
   return { sessionId, roomCode: state.roomCode, gameToken, state };
 }
 
+export async function previewRoomByCode(
+  prisma: PrismaClient,
+  rawCode: string,
+  liveStatsProvider?: (sessionId: string) => {
+    phase: string;
+    currentRound: number;
+    totalRounds: number;
+    topScore: number | null;
+    leaders: Array<{ nickname: string; score: number; eliminated: boolean }>;
+  } | null,
+  now: number = Date.now(),
+): Promise<RoomPreviewView> {
+  const code = rawCode.trim().toUpperCase();
+  let session = await prisma.gameSession.findFirst({
+    where: { roomCode: code, kind: 'ROOM' },
+    include: {
+      playset: { select: { title: true, metricName: true } },
+      results: { orderBy: [{ score: 'desc' }, { createdAt: 'asc' }] },
+    },
+  });
+  if (!session) {
+    throw new ApiError(404, 'ROOM_NOT_FOUND', 'No room found with that code.');
+  }
+  if (isLobbyExpired(session, now)) {
+    await cancelExpiredRoom(prisma, session.id, now);
+    session = await prisma.gameSession.findUnique({
+      where: { id: session.id },
+      include: {
+        playset: { select: { title: true, metricName: true } },
+        results: { orderBy: [{ score: 'desc' }, { createdAt: 'asc' }] },
+      },
+    });
+    if (!session) throw new ApiError(404, 'ROOM_NOT_FOUND', 'No room found with that code.');
+  }
+
+  const status = session.status as RoomStatus;
+  const settings = readRoomSettings(session);
+  const rawSettings = (session.settings && typeof session.settings === 'object' && !Array.isArray(session.settings)
+    ? session.settings
+    : {}) as Record<string, unknown>;
+  const activeResults = session.results.filter((r) => r.status === 'ACTIVE' || status === 'FINISHED');
+  const players = activeResults.filter((r) => r.role === 'PLAYER');
+  const spectators = activeResults.filter((r) => r.role === 'SPECTATOR');
+  const host = activeResults.find((r) => r.actorId === session.hostActorId) ?? null;
+
+  const liveStats = liveStatsProvider?.(session.id) ?? null;
+  const fallbackLeaders = [...players]
+    .sort((a, b) => b.score - a.score || a.createdAt.getTime() - b.createdAt.getTime())
+    .slice(0, 3)
+    .map((p) => ({ nickname: p.nickname, score: p.score, eliminated: p.eliminated }));
+
+  const endedByRaw = rawSettings.endedBy;
+  const endedBy: RoomEndedBy | null =
+    status === 'CANCELLED'
+      ? endedByRaw === 'ADMIN' || endedByRaw === 'EXPIRED' || endedByRaw === 'HOST'
+        ? endedByRaw
+        : 'HOST'
+      : null;
+  const endReason =
+    status === 'CANCELLED' && typeof rawSettings.endReason === 'string' && rawSettings.endReason.trim()
+      ? rawSettings.endReason.trim()
+      : null;
+
+  const rawSnap = session.snapshot && typeof session.snapshot === 'object' && !Array.isArray(session.snapshot)
+    ? (session.snapshot as Record<string, unknown>)
+    : null;
+  const metricName =
+    session.playset?.metricName ??
+    (rawSnap && typeof rawSnap.metricName === 'string' ? rawSnap.metricName : null);
+
+  return {
+    sessionId: session.id,
+    roomCode: session.roomCode ?? code,
+    status,
+    phase: liveStats?.phase ?? status,
+    mode: session.mode as RoomMode,
+    playsetId: session.playsetId,
+    playsetTitle: readPlaysetTitle(session),
+    metricName,
+    hostNickname: host?.nickname ?? null,
+    playerCount: players.length,
+    spectatorCount: spectators.length,
+    minPlayers: Math.max(2, settings.minPlayers),
+    maxPlayers: settings.maxPlayers,
+    joinableAsPlayer: status === 'LOBBY' && players.length < settings.maxPlayers,
+    watchable: status === 'RUNNING' || status === 'FINALIZING' || status === 'FINISHED',
+    endedBy,
+    endReason,
+    settings:
+      session.mode === 'PVP_SCORE_RACE'
+        ? {
+            matchDurationMinutes: Math.max(
+              1,
+              Math.round((settings.matchDurationMs ?? 300_000) / 60_000),
+            ),
+          }
+        : {
+            roundCount: settings.roundCount,
+            answerTimeSeconds: Math.max(1, Math.round(settings.roundDurationMs / 1_000)),
+          },
+    currentRound: liveStats?.currentRound ?? 0,
+    totalRounds:
+      liveStats?.totalRounds ?? (session.mode === 'PVP_SCORE_RACE' ? 0 : settings.roundCount),
+    topScore:
+      liveStats?.topScore ??
+      (fallbackLeaders.length > 0 && status !== 'LOBBY' ? fallbackLeaders[0].score : null),
+    leaders: liveStats?.leaders ?? (status !== 'LOBBY' ? fallbackLeaders : []),
+    createdAt: session.createdAt.toISOString(),
+    startedAt: session.startedAt ? session.startedAt.toISOString() : null,
+  };
+}
+
+export async function setLobbyRole(
+  prisma: PrismaClient,
+  sessionId: string,
+  tokenHash: string,
+  nextRole: 'PLAYER' | 'SPECTATOR',
+  now: number = Date.now(),
+): Promise<{ state: RoomStateView; actorId: string; role: 'PLAYER' | 'SPECTATOR' }> {
+  let actorId = '';
+  try {
+    actorId = await prisma.$transaction(async (tx) => {
+      if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+      const session = await tx.gameSession.findUnique({
+        where: { id: sessionId },
+        include: { results: true },
+      });
+      if (!session || session.kind !== 'ROOM') throw ApiError.notFound('Room not found.');
+      const membership = session.results.find((result) => result.tokenHash === tokenHash);
+      if (!membership) throw ApiError.forbidden('This game token does not belong to this room.');
+      if (membership.credentialExpiresAt.getTime() <= now) {
+        throw ApiError.unauthorized('This game token has expired or was revoked.');
+      }
+      if (membership.status !== 'ACTIVE') {
+        throw ApiError.forbidden('This participant is no longer active in the room.');
+      }
+      if (isLobbyExpired(session, now)) throw new RoomExpiredError(session.id);
+      if (session.status !== 'LOBBY') {
+        throw ApiError.conflict(
+          'You can only switch between Playing and Spectating while in the lobby.',
+          'ROOM_NOT_IN_LOBBY',
+        );
+      }
+
+      if (membership.role !== nextRole) {
+        if (nextRole === 'PLAYER') {
+          const settings = readRoomSettings(session);
+          const activePlayers = session.results.filter(
+            (r) => r.status === 'ACTIVE' && r.role === 'PLAYER',
+          ).length;
+          if (activePlayers >= settings.maxPlayers) {
+            throw ApiError.conflict('This room already has the maximum number of players.', 'ROOM_FULL');
+          }
+        }
+        await tx.gameResult.update({
+          where: { id: membership.id },
+          data: { role: nextRole },
+        });
+      }
+      return membership.actorId;
+    });
+  } catch (err) {
+    if (err instanceof RoomExpiredError) {
+      await cancelExpiredRoom(prisma, err.sessionId, now);
+      throw ApiError.conflict('This room has expired.', 'ROOM_EXPIRED');
+    }
+    throw err;
+  }
+
+  const state = await getRoomState(prisma, sessionId, tokenHash, now);
+  return { state, actorId, role: nextRole };
+}
+
 export async function getRoomState(
   prisma: PrismaClient,
   sessionId: string,
@@ -692,7 +953,7 @@ export async function startRoomWithSeed(
       if (membership.status !== 'ACTIVE') {
         throw ApiError.forbidden('This participant is no longer active in the room.');
       }
-      if (membership.role !== 'PLAYER' || session.hostActorId !== membership.actorId) {
+      if (session.hostActorId !== membership.actorId) {
         throw ApiError.forbidden('Only the host can start the room.');
       }
       if (session.status === 'RUNNING') {
@@ -704,9 +965,10 @@ export async function startRoomWithSeed(
       if (isLobbyExpired(session, now)) throw new RoomExpiredError(session.id);
       const settings = readRoomSettings(session);
       const activePlayers = session.results.filter((result) => result.status === 'ACTIVE' && result.role === 'PLAYER');
-      if (activePlayers.length < settings.minPlayers) {
+      const minPlayers = Math.max(2, settings.minPlayers);
+      if (activePlayers.length < minPlayers) {
         throw ApiError.conflict(
-          `This room needs at least ${settings.minPlayers} players.`,
+          `At least ${minPlayers} participants must be set to Playing to start.`,
           'ROOM_NOT_ENOUGH_PLAYERS',
         );
       }
@@ -797,7 +1059,7 @@ export async function leaveRoom(
       throw ApiError.forbidden('This participant is no longer active in the room.');
     }
 
-    if (session.hostActorId === membership.actorId && membership.role === 'PLAYER') {
+    if (session.hostActorId === membership.actorId && (session.status === 'LOBBY' || membership.role === 'PLAYER')) {
       const otherPlayers = session.results
         .filter(
           (result) =>
@@ -839,7 +1101,10 @@ export async function leaveRoom(
           hostTransferredTo: successor.actorId,
         };
       }
-      await cancelRoomInTransaction(tx, sessionId, now, membership.actorId);
+      await cancelRoomInTransaction(tx, sessionId, now, {
+        revokeActorId: membership.actorId,
+        endedBy: 'HOST',
+      });
       return {
         roomStatus: 'CANCELLED' as RoomStatus,
         actorId: membership.actorId,
@@ -951,7 +1216,10 @@ export async function kickPlayer(
     if (membership.status !== 'ACTIVE') {
       throw ApiError.forbidden('This participant is no longer active in the room.');
     }
-    if (membership.role !== 'PLAYER' || session.hostActorId !== membership.actorId) {
+    const allowedHost =
+      (session.status === 'LOBBY' || membership.role === 'PLAYER') &&
+      session.hostActorId === membership.actorId;
+    if (!allowedHost) {
       throw ApiError.forbidden('Only the host can kick a player.');
     }
     if (targetActorId === session.hostActorId) {
@@ -1001,7 +1269,7 @@ export async function transferHostInLobby(
     if (membership.status !== 'ACTIVE') {
       throw ApiError.forbidden('This participant is no longer active in the room.');
     }
-    if (membership.role !== 'PLAYER' || session.hostActorId !== membership.actorId) {
+    if (session.hostActorId !== membership.actorId) {
       throw ApiError.forbidden('Only the host can transfer host privileges.');
     }
     if (session.status !== 'LOBBY') {
@@ -1059,7 +1327,7 @@ export async function endRoom(
     if (membership.credentialExpiresAt.getTime() <= now) {
       throw ApiError.unauthorized('This game token has expired or was revoked.');
     }
-    if (membership.role !== 'PLAYER' || session.hostActorId !== membership.actorId) {
+    if (session.hostActorId !== membership.actorId) {
       throw ApiError.forbidden('Only the host can end the room.');
     }
     // Terminal rooms are read-only/idempotent for the host.
@@ -1067,7 +1335,7 @@ export async function endRoom(
     if (membership.status !== 'ACTIVE') {
       throw ApiError.forbidden('This participant is no longer active in the room.');
     }
-    await cancelRoomInTransaction(tx, sessionId, now);
+    await cancelRoomInTransaction(tx, sessionId, now, { endedBy: 'HOST' });
   });
 
   return getRoomState(prisma, sessionId, tokenHash, now);
@@ -1162,6 +1430,7 @@ export async function markDisconnectForfeit(
 export async function adminForceEndRoom(
   prisma: PrismaClient,
   sessionId: string,
+  options?: { reason?: string | null },
   now: number = Date.now(),
 ): Promise<{ sessionId: string; roomCode: string | null; previousStatus: string }> {
   return prisma.$transaction(async (tx) => {
@@ -1174,7 +1443,10 @@ export async function adminForceEndRoom(
     if (session.status === 'FINISHED' || session.status === 'CANCELLED') {
       throw ApiError.conflict(`Room is already ${session.status.toLowerCase()}.`, 'ROOM_ALREADY_TERMINAL');
     }
-    await cancelRoomInTransaction(tx, sessionId, now);
+    await cancelRoomInTransaction(tx, sessionId, now, {
+      endedBy: 'ADMIN',
+      endReason: options?.reason ?? null,
+    });
     return { sessionId: session.id, roomCode: session.roomCode, previousStatus: session.status };
   });
 }

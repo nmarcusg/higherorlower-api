@@ -149,7 +149,7 @@ export async function getPublishedPlayset(
       id,
       status: 'PUBLISHED',
       visibility: { in: ['PUBLIC', 'UNLISTED'] },
-      moderationState: { not: 'REMOVED' },
+      moderationState: id.startsWith('system-') ? { notIn: ['HIDDEN', 'REMOVED'] } : { not: 'REMOVED' },
     },
     include: {
       items: { orderBy: { sortOrder: 'asc' } },
@@ -209,12 +209,14 @@ export async function loadSessionContent(
       if (!(await isPlaysetFresh(tx, playsetId, now))) return null;
     }
     const row = await tx.playset.findFirst({
-      // Guest solo may play publicly visible or directly-linked (UNLISTED) sets, unless moderator-REMOVED.
+      // Guest solo may play publicly visible or directly-linked (UNLISTED) sets, unless moderator-REMOVED (or system-HIDDEN).
       where: {
         id: playsetId,
         status: 'PUBLISHED',
         visibility: { in: ['PUBLIC', 'UNLISTED'] },
-        moderationState: { not: 'REMOVED' },
+        moderationState: playsetId.startsWith('system-')
+          ? { notIn: ['HIDDEN', 'REMOVED'] }
+          : { not: 'REMOVED' },
       },
       include: { items: { orderBy: { sortOrder: 'asc' } } },
     });

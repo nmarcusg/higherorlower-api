@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client';
-import { getRoomState, readRoomSettings, recordDisconnect, markDisconnectForfeit, type RoomStateView, type StartedRoomSeed } from './service';
+import { getRoomState, readRoomSettings, recordDisconnect, markDisconnectForfeit, type RoomEndedBy, type RoomStateView, type StartedRoomSeed } from './service';
 
 function isForfeitedReason(reason: string | null | undefined): boolean {
   return reason === 'DISCONNECT_FORFEIT' || reason === 'MATCH_LEFT';
@@ -71,6 +71,8 @@ export interface ActiveRoom {
   finalized: boolean;
   terminalStatus: 'CANCELLED' | 'FINISHED' | null;
   terminalAt: number | null;
+  endedBy?: RoomEndedBy;
+  endReason?: string | null;
   hostAbsentSince: number | null;
   postmatchChecking: boolean;
   postmatchDirty: boolean;
@@ -105,6 +107,8 @@ export interface CancelledRoomState {
   question: null;
   standings: null;
   roundResult: null;
+  endedBy?: RoomEndedBy | null;
+  endReason?: string | null;
   you: { actorId: string; nickname: string };
 }
 
@@ -219,6 +223,32 @@ export class RoomRuntime {
     return this.rooms.has(sessionId);
   }
 
+  /** Safe live stats snapshot for QA-27 pre-join room preview. */
+  previewLiveStats(sessionId: string): {
+    phase: string;
+    currentRound: number;
+    totalRounds: number;
+    topScore: number | null;
+    leaders: Array<{ nickname: string; score: number; eliminated: boolean }>;
+  } | null {
+    const room = this.rooms.get(sessionId);
+    if (!room) return null;
+    const now = this.now();
+    const watch = room.engine.watchState(now);
+    const standings = [...watch.standings].sort((a, b) => b.score - a.score);
+    return {
+      phase: room.terminalStatus ?? room.engine.phase,
+      currentRound: watch.roundNumber ?? 0,
+      totalRounds: watch.totalRounds ?? 0,
+      topScore: standings.length > 0 ? standings[0].score : null,
+      leaders: standings.slice(0, 3).map((entry) => ({
+        nickname: entry.nickname,
+        score: entry.score,
+        eliminated: entry.eliminated,
+      })),
+    };
+  }
+
   /** Read-only live snapshot of connected sockets and active rooms for Admin Console. */
   adminSnapshot(): {
     activeRooms: number;
@@ -300,22 +330,89 @@ export class RoomRuntime {
    * the client poll to notice a new player.
    */
   async notifyLobbyChanged(sessionId: string): Promise<void> {
-    const sockets = this.lobbySockets.get(sessionId);
-    if (!sockets || sockets.size === 0) return;
+    const playerSockets = this.lobbySockets.get(sessionId);
+    const spectatorSockets = this.lobbySpectators.get(sessionId);
+    if (
+      (!playerSockets || playerSockets.size === 0) &&
+      (!spectatorSockets || spectatorSockets.size === 0)
+    ) {
+      return;
+    }
     const now = this.now();
     const members = await this.prisma.gameResult.findMany({
       where: { sessionId },
       select: { actorId: true, tokenHash: true },
     });
     const tokenByActor = new Map(members.map((member) => [member.actorId, member.tokenHash]));
-    for (const [actorId, socket] of sockets) {
-      const tokenHash = tokenByActor.get(actorId);
-      if (!tokenHash) continue;
-      try {
-        socket.emit('room:state', await getRoomState(this.prisma, sessionId, tokenHash, now));
-      } catch {
-        // The HTTP poll remains the fallback; never fail the caller here.
+    if (playerSockets) {
+      for (const [actorId, socket] of playerSockets) {
+        const tokenHash = tokenByActor.get(actorId);
+        if (!tokenHash) continue;
+        try {
+          socket.emit('room:state', await getRoomState(this.prisma, sessionId, tokenHash, now));
+        } catch {
+          // The HTTP poll remains the fallback; never fail the caller here.
+        }
       }
+    }
+    if (spectatorSockets) {
+      let views = this.lobbySpectatorViews.get(sessionId);
+      if (!views) {
+        views = new Map<string, RoomStateView>();
+        this.lobbySpectatorViews.set(sessionId, views);
+      }
+      for (const [actorId, socket] of spectatorSockets) {
+        const tokenHash = tokenByActor.get(actorId);
+        if (!tokenHash) continue;
+        try {
+          const view = await getRoomState(this.prisma, sessionId, tokenHash, now);
+          views.set(actorId, view);
+          socket.emit('room:state', view);
+        } catch {
+          // The HTTP poll remains the fallback; never fail the caller here.
+        }
+      }
+    }
+  }
+
+  /** Move a connected lobby socket between player and spectator maps after role toggle. */
+  syncLobbyParticipantRole(
+    sessionId: string,
+    actorId: string,
+    nextRole: 'PLAYER' | 'SPECTATOR',
+    view?: RoomStateView,
+  ): void {
+    if (nextRole === 'SPECTATOR') {
+      const sock = this.lobbySockets.get(sessionId)?.get(actorId);
+      if (sock) {
+        this.lobbySockets.get(sessionId)?.delete(actorId);
+        const spectators = this.lobbySpectators.get(sessionId) ?? new Map<string, RoomSocket>();
+        spectators.set(actorId, sock);
+        this.lobbySpectators.set(sessionId, spectators);
+        this.socketOwner.set(sock, { sessionId, actorId, role: 'SPECTATOR' });
+      }
+      if (view) {
+        const views = this.lobbySpectatorViews.get(sessionId) ?? new Map<string, RoomStateView>();
+        views.set(actorId, view);
+        this.lobbySpectatorViews.set(sessionId, views);
+      }
+      if (this.lobbyHostLosses.get(sessionId)?.actorId === actorId) {
+        this.lobbyHostLosses.delete(sessionId);
+      }
+      return;
+    }
+
+    const specSock = this.lobbySpectators.get(sessionId)?.get(actorId);
+    if (specSock) {
+      this.lobbySpectators.get(sessionId)?.delete(actorId);
+      this.lobbySpectatorViews.get(sessionId)?.delete(actorId);
+      const players = this.lobbySockets.get(sessionId) ?? new Map<string, RoomSocket>();
+      players.set(actorId, specSock);
+      this.lobbySockets.set(sessionId, players);
+      this.socketOwner.set(specSock, { sessionId, actorId, role: 'PLAYER' });
+    }
+    if (view && view.hostActorId) {
+      this.lobbyHostActorIds.set(sessionId, view.hostActorId);
     }
   }
 
@@ -563,7 +660,7 @@ export class RoomRuntime {
         this.lobbyHostLosses.delete(sessionId);
       }
       this.socketOwner.set(socket, { sessionId, actorId });
-      const hostMembership = view.players.find((player) => player.actorId === view.hostActorId && player.role === 'PLAYER');
+      const hostMembership = view.players.find((player) => player.actorId === view.hostActorId);
       if (this.lobbyHostLosses.get(sessionId)?.actorId === view.hostActorId || hostMembership?.status === 'ABANDONED') {
         void this.transferLobbyHostIfConfirmed(sessionId, view.hostActorId).catch((err) => this.onFinalizeError?.(err));
       }
@@ -684,6 +781,8 @@ export class RoomRuntime {
       question: null,
       standings: null,
       roundResult: null,
+      endedBy: view.endedBy ?? 'HOST',
+      endReason: view.endReason ?? null,
       you: { actorId: view.you.actorId, nickname: view.you.nickname },
     };
   }
@@ -705,9 +804,8 @@ export class RoomRuntime {
       views.set(actorId, view);
       this.lobbySpectatorViews.set(sessionId, views);
       this.socketOwner.set(socket, { sessionId, actorId, role: 'SPECTATOR' });
-      const state = this.watchStateFromView(view, this.now());
-      socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state });
-      socket.emit('room:state', state);
+      socket.emit('room:attached', { sessionId, roomCode: view.roomCode, state: view });
+      socket.emit('room:state', view);
       return;
     }
     if (room && !('engine' in room) && view.status === 'FINISHED') {
@@ -763,13 +861,21 @@ export class RoomRuntime {
   private watchState(room: ActiveRoom, view: RoomStateView, now: number): unknown {
     const base = room.engine.watchState(now);
     const live = new Map(base.standings.map((standing) => [standing.actorId, standing]));
+    const isFinished = room.terminalStatus === 'FINISHED';
+    const isCancelled = room.terminalStatus === 'CANCELLED';
     return {
       ...base,
       readOnly: true,
       hostActorId: room.hostActorId,
       status: room.terminalStatus ?? view.status,
       phase: room.terminalStatus ?? room.engine.phase,
-      you: { ...view.you, isHost: view.you.role === 'PLAYER' && view.you.actorId === room.hostActorId },
+      ...(isCancelled ? { endedBy: room.endedBy ?? 'HOST', endReason: room.endReason ?? null } : {}),
+      you: {
+        ...view.you,
+        isHost: isFinished
+          ? view.you.actorId === room.hostActorId
+          : view.you.role === 'PLAYER' && view.you.actorId === room.hostActorId,
+      },
       players: view.players.map((p) => {
         const standing = live.get(p.actorId);
         const disconnectCount = room.disconnectCounts.get(p.actorId) ?? p.disconnectCount;
@@ -778,7 +884,9 @@ export class RoomRuntime {
         return {
           actorId: p.actorId,
           nickname: p.nickname,
-          isHost: p.role === 'PLAYER' && p.actorId === room.hostActorId,
+          isHost: isFinished
+            ? p.actorId === room.hostActorId
+            : p.role === 'PLAYER' && p.actorId === room.hostActorId,
           score: standing?.score ?? p.score,
           eliminated: standing?.eliminated ?? p.eliminated,
           status: p.status,
@@ -807,12 +915,18 @@ export class RoomRuntime {
     const hostActorId = retained?.hostActorId ?? view.hostActorId;
     return {
       sessionId: view.sessionId,
+      roomCode: view.roomCode,
+      playsetId: view.playsetId,
+      playsetTitle: view.playsetTitle,
+      capacity: view.capacity,
+      settings: view.settings,
       mode: view.mode,
       rulesVersion: view.rulesVersion,
       readOnly: true,
       hostActorId,
       status: view.status,
       phase: view.phase,
+      ...(view.status === 'CANCELLED' ? { endedBy: view.endedBy ?? 'HOST', endReason: view.endReason ?? null } : {}),
       serverNow: now,
       stateVersion: 0,
       roundNumber: 0,
@@ -829,14 +943,23 @@ export class RoomRuntime {
         maxStreak: p.maxStreak,
         finalHp: p.finalHp,
       })),
-      you: { ...view.you, isHost: view.you.role === 'PLAYER' && view.you.actorId === hostActorId },
+      you: {
+        ...view.you,
+        isHost:
+          view.status === 'LOBBY' || view.status === 'FINISHED'
+            ? view.you.actorId === hostActorId
+            : view.you.role === 'PLAYER' && view.you.actorId === hostActorId,
+      },
       players: view.players.map((p) => {
         const disconnectCount = disconnectCounts?.get(p.actorId) ?? p.disconnectCount;
         const forfeited = isForfeitedReason(p.eliminationReason) || disconnectCount >= 3;
         return {
           actorId: p.actorId,
           nickname: p.nickname,
-          isHost: p.role === 'PLAYER' && p.actorId === hostActorId,
+          isHost:
+            view.status === 'LOBBY' || view.status === 'FINISHED'
+              ? p.actorId === hostActorId
+              : p.role === 'PLAYER' && p.actorId === hostActorId,
           score: p.score,
           eliminated: p.eliminated,
           status: p.status,
@@ -1103,7 +1226,24 @@ export class RoomRuntime {
   }
 
   /** Revoke runtime/socket/receipt authority immediately (leave/kick). */
-  disconnectActor(sessionId: string, actorId: string): void {
+  disconnectActor(
+    sessionId: string,
+    actorId: string,
+    options?: { kickedBy?: 'HOST' | 'ADMIN'; reason?: string | null },
+  ): void {
+    const kickedBy = options?.kickedBy ?? 'HOST';
+    const reason = options?.reason?.trim() || null;
+    const errorPayload = {
+      code: 'REMOVED_FROM_ROOM',
+      kickedBy,
+      reason,
+      message:
+        kickedBy === 'ADMIN'
+          ? reason
+            ? `You were removed from the room by an administrator. Reason: ${reason}`
+            : 'You were removed from the room by an administrator.'
+          : 'You were removed from the room by the host.',
+    };
     this.revokedActors.set(this.actorKey(sessionId, actorId), this.now());
     const room = this.rooms.get(sessionId);
     if (room) {
@@ -1114,11 +1254,11 @@ export class RoomRuntime {
       if (room.terminalStatus !== 'FINISHED' && room.engine.standings().some((player) => player.actorId === actorId)) room.engine.removePlayer(actorId);
       if (room.terminalStatus === 'FINISHED') { room.hostTransferAttempted = false; this.queuePostmatch(room); }
       if (socket) {
-        socket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+        socket.emit('room:error', errorPayload);
         socket.disconnect(true);
       }
       if (watcher && watcher !== socket) {
-        watcher.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+        watcher.emit('room:error', errorPayload);
         watcher.disconnect(true);
       }
     }
@@ -1129,28 +1269,28 @@ export class RoomRuntime {
       recovered.sockets.delete(actorId);
       recovered.hostTransferAttempted = false;
       this.queuePostmatch(recovered);
-      recoveredSocket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+      recoveredSocket.emit('room:error', errorPayload);
       recoveredSocket.disconnect(true);
     }
     if (recovered && recoveredWatcher) {
       recovered.spectators.delete(actorId);
       recovered.hostTransferAttempted = false;
       this.queuePostmatch(recovered);
-      recoveredWatcher.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+      recoveredWatcher.emit('room:error', errorPayload);
       recoveredWatcher.disconnect(true);
     }
     const pending = this.lobbySockets.get(sessionId);
     const pendingSocket = pending?.get(actorId);
     if (pendingSocket) {
       pending?.delete(actorId);
-      pendingSocket.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+      pendingSocket.emit('room:error', errorPayload);
       pendingSocket.disconnect(true);
     }
     const pendingSpectator = this.lobbySpectators.get(sessionId)?.get(actorId);
     if (pendingSpectator) {
       this.lobbySpectators.get(sessionId)?.delete(actorId);
       this.lobbySpectatorViews.get(sessionId)?.delete(actorId);
-      pendingSpectator.emit('room:error', { code: 'REMOVED_FROM_ROOM', message: 'You were removed from the room.' });
+      pendingSpectator.emit('room:error', errorPayload);
       pendingSpectator.disconnect(true);
     }
   }
@@ -1242,7 +1382,13 @@ export class RoomRuntime {
   }
 
   /** Close a room after HTTP cancellation/end. */
-  closeRoom(sessionId: string, status: 'CANCELLED' | 'FINISHED' = 'CANCELLED'): void {
+  closeRoom(
+    sessionId: string,
+    status: 'CANCELLED' | 'FINISHED' = 'CANCELLED',
+    meta?: { endedBy?: RoomEndedBy; endReason?: string | null },
+  ): void {
+    const endedBy = status === 'CANCELLED' ? (meta?.endedBy ?? 'HOST') : undefined;
+    const endReason = meta?.endReason?.trim() || null;
     this.clearLobbyHostState(sessionId);
     if (this.initializations.has(sessionId)) {
       // The DB lifecycle change is already committed; prevent a late load from
@@ -1257,11 +1403,19 @@ export class RoomRuntime {
       // New submissions are rejected by `answer()`; receipts remain readable.
       room.terminalStatus = status;
       room.terminalAt = this.now();
+      if (endedBy) room.endedBy = endedBy;
+      if (endReason !== undefined) room.endReason = endReason;
       const now = this.now();
       for (const [actorId, socket] of room.sockets) {
         try {
           const state = this.stateForInternal(room, actorId, now);
-          socket.emit('room:ended', { sessionId, status, state, serverNow: now });
+          socket.emit('room:ended', {
+            sessionId,
+            status,
+            ...(endedBy ? { endedBy, endReason } : {}),
+            state,
+            serverNow: now,
+          });
           socket.emit('room:state', state);
         } catch {
           // Removed actors are disconnected separately.
@@ -1269,7 +1423,12 @@ export class RoomRuntime {
       }
       for (const [actorId, socket] of room.spectators) {
         const state = this.spectatorEngineState(room, now, actorId);
-        socket.emit('room:ended', { sessionId, status, state });
+        socket.emit('room:ended', {
+          sessionId,
+          status,
+          ...(endedBy ? { endedBy, endReason } : {}),
+          state,
+        });
         socket.emit('room:state', state);
       }
       const watchTimer = this.watchTimers.get(room);
@@ -1279,7 +1438,11 @@ export class RoomRuntime {
     const pending = this.lobbySockets.get(sessionId);
     if (pending) {
       for (const socket of pending.values()) {
-        socket.emit('room:ended', { sessionId, status });
+        socket.emit('room:ended', {
+          sessionId,
+          status,
+          ...(endedBy ? { endedBy, endReason } : {}),
+        });
         this.scheduleDisconnect(socket);
       }
       this.lobbySockets.delete(sessionId);
@@ -1287,7 +1450,11 @@ export class RoomRuntime {
     const pendingSpectators = this.lobbySpectators.get(sessionId);
     if (pendingSpectators) {
       for (const socket of pendingSpectators.values()) {
-        socket.emit('room:ended', { sessionId, status });
+        socket.emit('room:ended', {
+          sessionId,
+          status,
+          ...(endedBy ? { endedBy, endReason } : {}),
+        });
         this.scheduleDisconnect(socket);
       }
       this.lobbySpectators.delete(sessionId);
@@ -1423,6 +1590,8 @@ export class RoomRuntime {
         question: null,
         standings: null,
         roundResult: null,
+        endedBy: room.endedBy ?? 'HOST',
+        endReason: room.endReason ?? null,
         you: { actorId: base.you.actorId, nickname: base.you.nickname },
       };
     }
@@ -1799,6 +1968,8 @@ export class RoomRuntime {
     const engineState = room.engine.watchState(now);
     const standings = engineState.standings;
     const playerEntry = actorId ? standings.find((p) => p.actorId === actorId) : undefined;
+    const isFinished = room.terminalStatus === 'FINISHED';
+    const isCancelled = room.terminalStatus === 'CANCELLED';
     const you = !actorId
       ? null
       : playerEntry
@@ -1812,12 +1983,18 @@ export class RoomRuntime {
             forfeited: Boolean(playerEntry.forfeitReason) || (room.disconnectCounts.get(playerEntry.actorId) ?? 0) >= 3,
             forfeitReason: playerEntry.forfeitReason ?? null,
           }
-        : { actorId, nickname: '', isHost: false, role: 'SPECTATOR' as const };
+        : {
+            actorId,
+            nickname: '',
+            isHost: isFinished ? actorId === room.hostActorId : false,
+            role: 'SPECTATOR' as const,
+          };
     return {
       ...engineState,
       readOnly: true,
       hostActorId: room.hostActorId,
       ...(room.terminalStatus ? { status: room.terminalStatus, phase: room.terminalStatus } : {}),
+      ...(isCancelled ? { endedBy: room.endedBy ?? 'HOST', endReason: room.endReason ?? null } : {}),
       you,
       players: standings.map((p) => {
         const disconnectCount = room.disconnectCounts.get(p.actorId) ?? 0;

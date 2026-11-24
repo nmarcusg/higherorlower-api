@@ -1,6 +1,16 @@
 import type { ModerationState, PlaysetStatus, PlaysetVisibility, Prisma, PrismaClient } from '@prisma/client';
 import { ApiError } from '../middleware/error-handler';
 
+export type AdminPlaysetSortBy =
+  | 'title'
+  | 'status'
+  | 'visibility'
+  | 'moderationState'
+  | 'items'
+  | 'reports'
+  | 'plays'
+  | 'updatedAt';
+
 export async function listAdminPlaysets(
   prisma: PrismaClient,
   query: {
@@ -9,6 +19,8 @@ export async function listAdminPlaysets(
     status?: PlaysetStatus;
     visibility?: PlaysetVisibility;
     moderationState?: ModerationState;
+    sortBy?: AdminPlaysetSortBy;
+    sortDir?: 'asc' | 'desc';
     limit: number;
     offset: number;
   },
@@ -42,12 +54,28 @@ export async function listAdminPlaysets(
   }
 
   const since30d = new Date(Date.now() - 30 * 86_400_000);
-  const [rows, total] = await prisma.$transaction([
+  const sortBy: AdminPlaysetSortBy = query.sortBy ?? 'updatedAt';
+  const sortDir: 'asc' | 'desc' = query.sortDir ?? 'desc';
+  const inMemorySort = sortBy === 'reports' || sortBy === 'plays';
+
+  const dbOrderBy: Prisma.PlaysetOrderByWithRelationInput[] =
+    sortBy === 'title'
+      ? [{ title: sortDir }, { id: 'asc' }]
+      : sortBy === 'status'
+        ? [{ status: sortDir }, { visibility: sortDir }, { id: 'asc' }]
+        : sortBy === 'visibility'
+          ? [{ visibility: sortDir }, { id: 'asc' }]
+          : sortBy === 'moderationState'
+            ? [{ moderationState: sortDir }, { id: 'asc' }]
+            : sortBy === 'items'
+              ? [{ items: { _count: sortDir } }, { id: 'asc' }]
+              : [{ updatedAt: sortDir }, { id: 'asc' }];
+
+  const [fetchedRows, total] = await prisma.$transaction([
     prisma.playset.findMany({
       where,
-      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
-      skip: query.offset,
-      take: query.limit,
+      orderBy: dbOrderBy,
+      ...(inMemorySort ? {} : { skip: query.offset, take: query.limit }),
       include: {
         _count: {
           select: {
@@ -60,6 +88,21 @@ export async function listAdminPlaysets(
     }),
     prisma.playset.count({ where }),
   ]);
+
+  let rows = fetchedRows;
+  if (inMemorySort) {
+    const dir = sortDir === 'asc' ? 1 : -1;
+    rows = [...fetchedRows]
+      .sort((a, b) => {
+        const diff =
+          sortBy === 'reports'
+            ? a._count.reports - b._count.reports
+            : a._count.sessions - b._count.sessions;
+        if (diff !== 0) return diff * dir;
+        return a.title.localeCompare(b.title);
+      })
+      .slice(query.offset, query.offset + query.limit);
+  }
 
   const creatorIds = [
     ...new Set(rows.map((r) => r.creatorId).filter((id): id is string => Boolean(id))),
@@ -112,7 +155,7 @@ export async function getAdminPlaysetDetail(prisma: PrismaClient, id: string) {
   if (!row) throw ApiError.notFound('Playset not found.');
 
   const since30d = new Date(Date.now() - 30 * 86_400_000);
-  const [creator, sessionsTotal30d, sessionsFinished30d, auditLogs] = await Promise.all([
+  const [creator, sessionsTotal30d, sessionsFinished30d, auditLogs, categoryRow] = await Promise.all([
     row.creatorId
       ? prisma.creatorProfile.findUnique({
           where: { userId: row.creatorId },
@@ -129,6 +172,17 @@ export async function getAdminPlaysetDetail(prisma: PrismaClient, id: string) {
       orderBy: { createdAt: 'desc' },
       take: 30,
     }),
+    id.startsWith('system-') && typeof prisma.category?.findFirst === 'function'
+      ? prisma.category.findFirst({
+          where: { playsetId: id },
+          select: {
+            id: true,
+            allowStaleOverride: true,
+            lastRefreshedAt: true,
+            lastRefreshStatus: true,
+          },
+        })
+      : Promise.resolve(null),
   ]);
 
   return {
@@ -148,6 +202,16 @@ export async function getAdminPlaysetDetail(prisma: PrismaClient, id: string) {
     publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    category: categoryRow
+      ? {
+          id: categoryRow.id,
+          allowStaleOverride: categoryRow.allowStaleOverride,
+          lastRefreshedAt: categoryRow.lastRefreshedAt
+            ? categoryRow.lastRefreshedAt.toISOString()
+            : null,
+          lastRefreshStatus: categoryRow.lastRefreshStatus,
+        }
+      : null,
     creator: creator
       ? {
           userId: creator.userId,

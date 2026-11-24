@@ -206,6 +206,7 @@ export async function listStaffMembers(prisma: PrismaClient) {
         displayName: r.displayName ?? profile?.displayName ?? null,
         username: r.username ?? profile?.handle ?? null,
         authProvider: r.authProvider ?? profile?.authProvider ?? null,
+        protected: Boolean(r.protected),
         grantedBy: r.grantedBy,
         createdAt: r.createdAt.toISOString(),
         revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
@@ -352,6 +353,16 @@ export async function grantStaffMember(
   const row = await prisma.$transaction(async (tx) => {
     const existing = await tx.staffMember.findUnique({ where: { userId: resolvedUserId } });
     if (
+      existing?.protected &&
+      existing.role === 'SUPERADMIN' &&
+      input.role !== 'SUPERADMIN'
+    ) {
+      throw ApiError.conflict(
+        'This superadmin account is protected and cannot be demoted.',
+        'PROTECTED_SUPERADMIN',
+      );
+    }
+    if (
       existing &&
       existing.revokedAt === null &&
       existing.role === 'SUPERADMIN' &&
@@ -418,6 +429,7 @@ export async function grantStaffMember(
     status: 'ACTIVE' as const,
     userId: row.userId,
     role: row.role,
+    protected: Boolean(row.protected),
     email: row.email,
     displayName: row.displayName ?? matchedProfile?.displayName ?? null,
     username: row.username ?? matchedProfile?.handle ?? null,
@@ -476,6 +488,12 @@ export async function revokeStaffMember(
 ) {
   const existing = await prisma.staffMember.findUnique({ where: { userId: input.userId } });
   if (!existing) throw ApiError.notFound('Staff member not found.');
+  if (existing.protected) {
+    throw ApiError.conflict(
+      'This superadmin account is protected and cannot be revoked.',
+      'PROTECTED_SUPERADMIN',
+    );
+  }
   if (existing.revokedAt !== null) {
     return { userId: existing.userId, revokedAt: existing.revokedAt.toISOString() };
   }

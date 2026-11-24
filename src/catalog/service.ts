@@ -45,6 +45,8 @@ export interface CategorySummary {
   playsetId: string | null;
   itemCount: number;
   synthetic: boolean;
+  allowStaleOverride: boolean;
+  moderationState: string | null;
 }
 
 export interface CategoryDetail extends CategorySummary {
@@ -100,6 +102,8 @@ interface LinkedPlayset {
   id: string;
   status: string;
   visibility: string;
+  moderationState: string;
+  moderationReason: string | null;
   items: {
     id: string;
     name: string;
@@ -118,11 +122,15 @@ function availabilityFor(
   linked: LinkedPlayset | undefined,
   lastRefreshStatus: CatalogRefreshStatus,
   lastRefreshedAt: Date | null | undefined,
+  allowStaleOverride: boolean,
   now: number,
 ): { availability: CategoryAvailability; unavailableReason: string | null; playable: boolean; synthetic: boolean } {
   const items = linked?.items ?? [];
   const distinct = new Set(items.map((item) => Number(item.value)));
+  const moderationBlocked =
+    linked?.moderationState === 'HIDDEN' || linked?.moderationState === 'REMOVED';
   const playable =
+    !moderationBlocked &&
     linked?.status === 'PUBLISHED' &&
     (linked.visibility === 'PUBLIC' || linked.visibility === 'UNLISTED') &&
     items.length >= 2 &&
@@ -138,13 +146,42 @@ function availabilityFor(
       synthetic,
     };
   }
-  if (!isCategoryFresh(definition, lastRefreshedAt, now)) {
+  if (linked?.moderationState === 'REMOVED') {
+    return {
+      availability: 'UNAVAILABLE',
+      unavailableReason: linked.moderationReason
+        ? `Removed by administrators: ${linked.moderationReason}`
+        : 'Removed by administrators.',
+      playable: false,
+      synthetic,
+    };
+  }
+  if (linked?.moderationState === 'HIDDEN') {
+    return {
+      availability: 'UNAVAILABLE',
+      unavailableReason: linked.moderationReason
+        ? `Hidden by administrators: ${linked.moderationReason}`
+        : 'Hidden by administrators.',
+      playable: false,
+      synthetic,
+    };
+  }
+  const fresh = isCategoryFresh(definition, lastRefreshedAt, now, false);
+  if (!fresh && !allowStaleOverride) {
     return { availability: 'UNAVAILABLE', unavailableReason: 'Provider data is stale or has not been refreshed.', playable: false, synthetic };
   }
   if (!playable) {
     return {
       availability: 'UNAVAILABLE',
       unavailableReason: 'No published content is available.',
+      playable,
+      synthetic,
+    };
+  }
+  if (!fresh && allowStaleOverride) {
+    return {
+      availability: 'DEGRADED',
+      unavailableReason: 'Stale cached data reinstated by administrator override.',
       playable,
       synthetic,
     };
@@ -199,6 +236,8 @@ async function buildDetails(
           id: true,
           status: true,
           visibility: true,
+          moderationState: true,
+          moderationReason: true,
           items: {
             orderBy: { sortOrder: 'asc' },
             select: {
@@ -223,7 +262,16 @@ async function buildDetails(
       ? playsetById.get(definition.playsetId)
       : undefined;
     const lastRefreshStatus = row?.lastRefreshStatus ?? 'NEVER';
-    const status = availabilityFor(definition, env, linked, lastRefreshStatus, row?.lastRefreshedAt, now);
+    const allowStaleOverride = Boolean(row?.allowStaleOverride);
+    const status = availabilityFor(
+      definition,
+      env,
+      linked,
+      lastRefreshStatus,
+      row?.lastRefreshedAt,
+      allowStaleOverride,
+      now,
+    );
     const items = linked?.items ?? [];
 
     return {
@@ -254,6 +302,8 @@ async function buildDetails(
       playsetId: definition.playsetId,
       itemCount: items.length,
       synthetic: status.synthetic,
+      allowStaleOverride,
+      moderationState: linked?.moderationState ?? null,
       preview: items.slice(0, 5).map((item) => ({
         id: item.id,
         name: item.name,

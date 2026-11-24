@@ -9,13 +9,71 @@ import type { Env } from '../env';
 import { ApiError } from '../middleware/error-handler';
 import { deleteStorageObject } from '../playsets/media';
 import { writeAudit } from './audit';
+import { hasStaffRole } from './auth';
 
 export type ModerationAction = 'APPROVE' | 'HIDE' | 'REMOVE' | 'RESTORE';
+
+async function getModerationOverview(prisma: PrismaClient) {
+  const [
+    recentPublishedCount,
+    openReportsTotalCount,
+    groupedOpenReports,
+    autoFlaggedCount,
+    unreviewedPublishedCount,
+    hiddenOrRemovedCount,
+  ] = await Promise.all([
+    prisma.playset.count({
+      where: {
+        status: 'PUBLISHED',
+        visibility: { in: ['PUBLIC', 'UNLISTED'] },
+        NOT: { id: { startsWith: 'system-' } },
+      },
+    }),
+    prisma.playsetReport.count({ where: { status: 'OPEN' } }),
+    prisma.playsetReport.groupBy({
+      by: ['playsetId'],
+      where: { status: 'OPEN' },
+      _count: { id: true },
+    }),
+    prisma.playset.count({
+      where: {
+        status: { not: 'ARCHIVED' },
+        moderationState: 'UNREVIEWED',
+        autoFlags: { isEmpty: false },
+        NOT: { id: { startsWith: 'system-' } },
+      },
+    }),
+    prisma.playset.count({
+      where: {
+        status: 'PUBLISHED',
+        visibility: { in: ['PUBLIC', 'UNLISTED'] },
+        moderationState: 'UNREVIEWED',
+        NOT: { id: { startsWith: 'system-' } },
+      },
+    }),
+    prisma.playset.count({
+      where: {
+        moderationState: { in: ['HIDDEN', 'REMOVED'] },
+      },
+    }),
+  ]);
+
+  return {
+    recentPublishedCount,
+    openReportsPlaysetsCount: groupedOpenReports.length,
+    openReportsTotalCount,
+    autoFlaggedCount,
+    unreviewedPublishedCount,
+    hiddenOrRemovedCount,
+  };
+}
 
 export async function listModerationQueue(
   prisma: PrismaClient,
   options: { tab: 'reports' | 'flagged' | 'recent'; limit: number; offset: number },
 ) {
+  const overview = await getModerationOverview(prisma);
+
   if (options.tab === 'reports') {
     const grouped = await prisma.playsetReport.groupBy({
       by: ['playsetId'],
@@ -64,6 +122,7 @@ export async function listModerationQueue(
     return {
       tab: options.tab,
       total,
+      overview,
       entries: slice.map((g) => {
         const p = byPlaysetId.get(g.playsetId);
         const pReports = reportsByPlayset.get(g.playsetId) ?? [];
@@ -138,6 +197,7 @@ export async function listModerationQueue(
   return {
     tab: options.tab,
     total,
+    overview,
     entries: rows.map((p) => ({
       playsetId: p.id,
       title: p.title,
@@ -162,12 +222,18 @@ export async function moderatePlayset(
     action: ModerationAction;
     reason: string;
     resolveOpenReports?: boolean;
+    allowStaleOverride?: boolean;
     actorUserId: string;
     actorRole: StaffRole;
   },
 ) {
-  if (input.playsetId.startsWith('system-')) {
-    throw ApiError.badRequest('System playsets cannot be moderated here.');
+  const isSystem = input.playsetId.startsWith('system-');
+  if (isSystem && !hasStaffRole(input.actorRole, 'ADMIN')) {
+    throw new ApiError(
+      403,
+      'ADMIN_REQUIRED',
+      'Administrator role is required to hide or restore official system playsets.',
+    );
   }
   const existing = await prisma.playset.findUnique({
     where: { id: input.playsetId },
@@ -203,6 +269,13 @@ export async function moderatePlayset(
       },
     });
 
+    if (isSystem && typeof input.allowStaleOverride === 'boolean') {
+      await tx.category.updateMany({
+        where: { playsetId: input.playsetId },
+        data: { allowStaleOverride: input.allowStaleOverride },
+      });
+    }
+
     if (input.resolveOpenReports !== false) {
       await tx.playsetReport.updateMany({
         where: { playsetId: input.playsetId, status: 'OPEN' },
@@ -225,6 +298,7 @@ export async function moderatePlayset(
       metadata: {
         previousState: existing.moderationState,
         nextState: targetState,
+        ...(isSystem ? { isSystem: true, allowStaleOverride: input.allowStaleOverride } : {}),
       },
     });
 

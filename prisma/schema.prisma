@@ -155,10 +155,11 @@ model Category {
   providerUrl       String?
   provenanceLabel   String
   playsetId         String?              @unique
-  lastRefreshedAt   DateTime?
-  lastRefreshStatus CatalogRefreshStatus @default(NEVER)
-  lastRefreshError  String?
-  sortOrder         Int                  @default(0)
+  lastRefreshedAt    DateTime?
+  lastRefreshStatus  CatalogRefreshStatus @default(NEVER)
+  lastRefreshError   String?
+  allowStaleOverride Boolean              @default(false)
+  sortOrder          Int                  @default(0)
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 
@@ -279,6 +280,7 @@ model StaffMember {
   username     String?
   authProvider String?
   grantedBy    String?
+  protected    Boolean   @default(false)
   createdAt    DateTime  @default(now())
   revokedAt    DateTime?
 

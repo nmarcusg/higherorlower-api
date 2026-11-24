@@ -35,7 +35,7 @@ export async function listAdminCreators(
   ]);
 
   const userIds = profiles.map((p) => p.userId);
-  const [playsets, mediaAgg, activeRestrictions] = userIds.length
+  const [playsets, mediaAgg, activeRestrictions, staffMembers] = userIds.length
     ? await Promise.all([
         prisma.playset.findMany({
           where: { creatorId: { in: userIds } },
@@ -55,8 +55,16 @@ export async function listAdminCreators(
           },
           select: { userId: true, type: true },
         }),
+        typeof prisma.staffMember?.findMany === 'function'
+          ? prisma.staffMember.findMany({
+              where: { userId: { in: userIds }, revokedAt: null },
+              select: { userId: true, role: true },
+            })
+          : Promise.resolve([]),
       ])
-    : [[], [], []];
+    : [[], [], [], []];
+
+  const staffRoleByUser = new Map<string, StaffRole>(staffMembers.map((s) => [s.userId, s.role]));
 
   const activeSlotsByUser = new Map<string, number>();
   const totalSetsByUser = new Map<string, number>();
@@ -96,6 +104,7 @@ export async function listAdminCreators(
       storageBytes: mediaByUser.get(p.userId)?.bytes ?? 0,
       mediaCount: mediaByUser.get(p.userId)?.count ?? 0,
       activeRestrictions: restrictionsByUser.get(p.userId) ?? [],
+      staffRole: staffRoleByUser.get(p.userId) ?? null,
       proUnlockedAt: p.proUnlockedAt ? p.proUnlockedAt.toISOString() : null,
       createdAt: p.createdAt.toISOString(),
       lastSeenAt: p.lastSeenAt.toISOString(),
@@ -116,16 +125,23 @@ export async function listMultiAccountClusters(prisma: PrismaClient) {
 
   const flaggedDevices = [...byDevice.entries()].filter(([, users]) => users.length >= 2);
   const allUserIds = [...new Set(flaggedDevices.flatMap(([, users]) => users))];
-  const [profiles, playsets] = allUserIds.length
+  const [profiles, playsets, staffMembers] = allUserIds.length
     ? await Promise.all([
         prisma.creatorProfile.findMany({ where: { userId: { in: allUserIds } } }),
         prisma.playset.findMany({
           where: { creatorId: { in: allUserIds } },
           select: { creatorId: true, status: true, moderationState: true },
         }),
+        typeof prisma.staffMember?.findMany === 'function'
+          ? prisma.staffMember.findMany({
+              where: { userId: { in: allUserIds }, revokedAt: null },
+              select: { userId: true, role: true },
+            })
+          : Promise.resolve([]),
       ])
-    : [[], []];
+    : [[], [], []];
 
+  const staffRoleByUser = new Map<string, StaffRole>(staffMembers.map((s) => [s.userId, s.role]));
   const profileById = new Map(profiles.map((p) => [p.userId, p]));
   const activeCount = new Map<string, number>();
   for (const s of playsets) {
@@ -148,6 +164,7 @@ export async function listMultiAccountClusters(prisma: PrismaClient) {
             email: p.email,
             authProvider: p.authProvider,
             tier: p.tier,
+            staffRole: staffRoleByUser.get(p.userId) ?? null,
             activeSlotsUsed: activeCount.get(p.userId) ?? 0,
             lastSeenAt: p.lastSeenAt.toISOString(),
           }));
@@ -169,7 +186,7 @@ export async function getAdminCreatorDetail(prisma: PrismaClient, userId: string
   const profile = await prisma.creatorProfile.findUnique({ where: { userId } });
   if (!profile) throw ApiError.notFound('Creator profile not found.');
 
-  const [playsets, devices, mediaAgg, payments, restrictions, reportsCount] = await Promise.all([
+  const [playsets, devices, mediaAgg, payments, restrictions, reportsCount, staffRow] = await Promise.all([
     prisma.playset.findMany({
       where: { creatorId: userId },
       orderBy: { updatedAt: 'desc' },
@@ -192,6 +209,12 @@ export async function getAdminCreatorDetail(prisma: PrismaClient, userId: string
     prisma.playsetReport.count({
       where: { playset: { creatorId: userId } },
     }),
+    typeof prisma.staffMember?.findFirst === 'function'
+      ? prisma.staffMember.findFirst({
+          where: { userId, revokedAt: null },
+          select: { role: true },
+        })
+      : Promise.resolve(null),
   ]);
 
   const linkedUserIds = devices.length
@@ -215,6 +238,7 @@ export async function getAdminCreatorDetail(prisma: PrismaClient, userId: string
       email: profile.email,
       authProvider: profile.authProvider,
       tier: profile.tier,
+      staffRole: staffRow?.role ?? null,
       maxPlaysets: profile.maxPlaysets,
       maxItemsPerSet: profile.maxItemsPerSet,
       kofiClaimCode: profile.kofiClaimCode,
