@@ -10,6 +10,7 @@ import { cancelExpiredLobbies } from './rooms/service';
 import { createRoomFinalizer, RoomRuntime } from './rooms/runtime';
 import { attachRoomSockets } from './rooms/socket';
 import { createSocketOptions } from './rooms/socket-options';
+import { runDailyRollup } from './admin/rollup';
 
 async function main(): Promise<void> {
   const env = loadEnv();
@@ -56,6 +57,14 @@ async function main(): Promise<void> {
   }, 60_000);
   lobbySweep.unref();
 
+  // Hourly idempotent analytics rollup into `daily_metrics`.
+  const rollupSweep = setInterval(() => {
+    void runDailyRollup(prisma).catch(() => {
+      logger.error({ code: 'DAILY_ROLLUP_FAILED' }, 'could not run hourly daily metrics rollup');
+    });
+  }, 3_600_000);
+  rollupSweep.unref();
+
   const server = createServer(app);
   const io = new SocketServer(server, createSocketOptions(env.frontendOrigins));
   attachRoomSockets(io, {
@@ -79,6 +88,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, 'shutting down');
     clearInterval(lobbySweep);
+    clearInterval(rollupSweep);
     roomRuntime.stop();
     roomRuntime.closeAll('CANCELLED');
     runtime.stop();

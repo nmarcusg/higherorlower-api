@@ -48,6 +48,7 @@ describe('public playset search and filtering', () => {
         where: {
           status: 'PUBLISHED',
           visibility: 'PUBLIC',
+          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
           id: { startsWith: 'system-' },
         },
       }),
@@ -59,6 +60,7 @@ describe('public playset search and filtering', () => {
         where: {
           status: 'PUBLISHED',
           visibility: 'PUBLIC',
+          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
           NOT: { id: { startsWith: 'system-' } },
           OR: [
             { title: { contains: 'movie', mode: 'insensitive' } },
@@ -75,6 +77,7 @@ describe('public playset search and filtering', () => {
         where: {
           status: 'PUBLISHED',
           visibility: 'PUBLIC',
+          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
         },
         skip: 10,
         take: 24,

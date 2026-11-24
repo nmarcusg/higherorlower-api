@@ -3,12 +3,17 @@ import { sizedImageUrl } from '../catalog/image-url';
 import { randomUUID } from 'node:crypto';
 import {
   Prisma,
+  type CreatorTier,
+  type ModerationState,
   type PlaysetStatus,
   type PlaysetVisibility,
   type PrismaClient,
 } from '@prisma/client';
+import type { Env } from '../env';
 import type { EngineItem } from '../games/engine';
 import { ApiError } from '../middleware/error-handler';
+import { playsetMediaPublicPrefix } from './media';
+import { computeAutoFlags } from './moderation';
 import {
   CREATOR_ITEMS_MAX,
   CREATOR_PUBLISH_MIN_ITEMS,
@@ -40,6 +45,12 @@ export interface PlaysetPreviewItem {
 
 export interface PlaysetDetail extends PlaysetSummary {
   visibility: 'PUBLIC' | 'UNLISTED';
+  moderationState?: 'UNREVIEWED' | 'APPROVED' | 'HIDDEN';
+  creator?: {
+    handle: string;
+    displayName: string;
+    tier: CreatorTier;
+  } | null;
   items: PlaysetPreviewItem[];
 }
 
@@ -84,12 +95,16 @@ function toSummary(row: PlaysetRow): PlaysetSummary {
   };
 }
 
-/** Public, published playsets only (private and unlisted are excluded). */
+/** Public, published playsets only (private, unlisted, hidden, and removed are excluded). */
 export async function listPublishedPlaysets(
   prisma: PrismaClient,
   query: ListPlaysetsQuery,
 ): Promise<PlaysetPage> {
-  const where: Prisma.PlaysetWhereInput = { status: 'PUBLISHED', visibility: 'PUBLIC' };
+  const where: Prisma.PlaysetWhereInput = {
+    status: 'PUBLISHED',
+    visibility: 'PUBLIC',
+    moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+  };
   if (query.kind === 'system') {
     where.id = { startsWith: 'system-' };
   } else if (query.kind === 'custom') {
@@ -123,7 +138,7 @@ export async function listPublishedPlaysets(
 
 /**
  * A published playset that is publicly visible or reachable by direct link
- * (UNLISTED). Returns safe metadata plus previews with numeric values removed.
+ * (UNLISTED). Moderator-REMOVED sets return `null` (404).
  */
 export async function getPublishedPlayset(
   prisma: PrismaClient,
@@ -134,6 +149,7 @@ export async function getPublishedPlayset(
       id,
       status: 'PUBLISHED',
       visibility: { in: ['PUBLIC', 'UNLISTED'] },
+      moderationState: { not: 'REMOVED' },
     },
     include: {
       items: { orderBy: { sortOrder: 'asc' } },
@@ -141,9 +157,32 @@ export async function getPublishedPlayset(
   });
   if (!row) return null;
 
+  let creator: PlaysetDetail['creator'] = null;
+  if (row.creatorId) {
+    try {
+      const profileDelegate = (prisma as unknown as { creatorProfile?: PrismaClient['creatorProfile'] }).creatorProfile;
+      const profile = profileDelegate
+        ? await profileDelegate.findUnique({
+            where: { userId: row.creatorId },
+            select: { handle: true, displayName: true, tier: true },
+          })
+        : null;
+      if (profile) creator = profile;
+    } catch {
+      creator = null;
+    }
+  }
+
   return {
     ...toSummary({ ...row, _count: { items: row.items.length } }),
     visibility: row.visibility === 'UNLISTED' ? 'UNLISTED' : 'PUBLIC',
+    moderationState:
+      row.moderationState === 'HIDDEN'
+        ? 'HIDDEN'
+        : row.moderationState === 'APPROVED'
+          ? 'APPROVED'
+          : 'UNREVIEWED',
+    ...(creator ? { creator } : {}),
     items: row.items.map((item) => ({
       id: item.id,
       name: item.name,
@@ -170,11 +209,12 @@ export async function loadSessionContent(
       if (!(await isPlaysetFresh(tx, playsetId, now))) return null;
     }
     const row = await tx.playset.findFirst({
-      // Guest solo may play publicly visible or directly-linked (UNLISTED) sets.
+      // Guest solo may play publicly visible or directly-linked (UNLISTED) sets, unless moderator-REMOVED.
       where: {
         id: playsetId,
         status: 'PUBLISHED',
         visibility: { in: ['PUBLIC', 'UNLISTED'] },
+        moderationState: { not: 'REMOVED' },
       },
       include: { items: { orderBy: { sortOrder: 'asc' } } },
     });
@@ -244,6 +284,7 @@ interface RawCreatorItem {
   value: number;
   displayValue?: string;
   imageUrl?: string | null;
+  mediaId?: string | null;
   sourceLabel: string;
   sourceYear?: number | null;
 }
@@ -254,25 +295,10 @@ interface StoredItem {
   value: Prisma.Decimal;
   displayValue: string;
   imageUrl: string | null;
+  mediaId: string | null;
   attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
-}
-
-/** Normalize one item; `displayValue` defaults to the canonical stored string.
- * `fallbackImageUrl` keeps an existing image when the caller omits the field. */
-function toStoredItem(item: RawCreatorItem, fallbackImageUrl: string | null): StoredItem {
-  const value = assertValueInRange(normalizeValue(item.value));
-  return {
-    id: item.id,
-    name: item.name,
-    value,
-    displayValue: item.displayValue ?? value.toFixed(VALUE_SCALE),
-    imageUrl: item.imageUrl !== undefined ? item.imageUrl : fallbackImageUrl,
-    attribution: null,
-    sourceLabel: item.sourceLabel,
-    sourceYear: item.sourceYear ?? null,
-  };
 }
 
 interface CreatorItemRow {
@@ -281,6 +307,7 @@ interface CreatorItemRow {
   value: Prisma.Decimal;
   displayValue: string;
   imageUrl: string | null;
+  mediaId?: string | null;
   attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
@@ -296,6 +323,9 @@ interface CreatorPlaysetRow {
   visibility: PlaysetVisibility;
   status: PlaysetStatus;
   revision: number;
+  moderationState?: ModerationState;
+  moderationReason?: string | null;
+  publishedAt?: Date | null;
   updatedAt: Date;
   items?: CreatorItemRow[];
   _count?: { items: number };
@@ -308,6 +338,7 @@ export interface CreatorPlaysetItem {
   value: number;
   displayValue: string;
   imageUrl: string | null;
+  mediaId: string | null;
   attribution: string | null;
   sourceLabel: string;
   sourceYear: number | null;
@@ -322,6 +353,9 @@ export interface CreatorPlaysetSummary {
   metricUnit: string;
   visibility: PlaysetVisibility;
   status: PlaysetStatus;
+  moderationState: ModerationState;
+  moderationReason: string | null;
+  publishedAt: string | null;
   revision: number;
   itemCount: number;
   updatedAt: string;
@@ -347,6 +381,9 @@ function toCreatorSummary(row: CreatorPlaysetRow): CreatorPlaysetSummary {
     metricUnit: row.metricUnit,
     visibility: row.visibility,
     status: row.status,
+    moderationState: row.moderationState ?? 'UNREVIEWED',
+    moderationReason: row.moderationReason ?? null,
+    publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
     revision: row.revision,
     itemCount: row._count?.items ?? row.items?.length ?? 0,
     updatedAt: row.updatedAt.toISOString(),
@@ -362,12 +399,186 @@ function toCreatorDetail(row: CreatorPlaysetRow): CreatorPlaysetDetail {
       value: Number(item.value),
       displayValue: item.displayValue,
       imageUrl: item.imageUrl,
+      mediaId: item.mediaId ?? null,
       attribution: item.attribution,
       sourceLabel: item.sourceLabel,
       sourceYear: item.sourceYear,
       sortOrder: item.sortOrder,
     })),
   };
+}
+
+export interface CreatorLimits {
+  tier: CreatorTier;
+  maxPlaysets: number;
+  maxItemsPerSet: number;
+}
+
+export async function getCreatorLimits(
+  prisma: PrismaClient,
+  creatorId: string,
+): Promise<CreatorLimits> {
+  const profileDelegate = (prisma as unknown as { creatorProfile?: PrismaClient['creatorProfile'] }).creatorProfile;
+  if (!profileDelegate) {
+    return { tier: 'FREE', maxPlaysets: 3, maxItemsPerSet: 50 };
+  }
+  const profile = await profileDelegate.findUnique({
+    where: { userId: creatorId },
+    select: { tier: true, maxPlaysets: true, maxItemsPerSet: true },
+  });
+  if (!profile) {
+    return { tier: 'FREE', maxPlaysets: 3, maxItemsPerSet: 50 };
+  }
+  return profile;
+}
+
+/** Active slots count DRAFT + PUBLISHED + moderator-REMOVED (creator-ARCHIVED frees a slot). */
+export async function countActivePlaysetSlots(
+  prisma: PrismaClient,
+  userIds: readonly string[],
+): Promise<number> {
+  if (userIds.length === 0) return 0;
+  return prisma.playset.count({
+    where: {
+      creatorId: { in: [...userIds] },
+      OR: [{ status: { in: ['DRAFT', 'PUBLISHED'] } }, { moderationState: 'REMOVED' }],
+    },
+  });
+}
+
+/** Resolve all free-tier accounts linked via shared device hash (anti-alt pool). */
+export async function findLinkedFreeUserIds(
+  prisma: PrismaClient,
+  creatorId: string,
+): Promise<string[]> {
+  const deviceDelegate = (prisma as unknown as { creatorDevice?: PrismaClient['creatorDevice'] }).creatorDevice;
+  const profileDelegate = (prisma as unknown as { creatorProfile?: PrismaClient['creatorProfile'] }).creatorProfile;
+  if (!deviceDelegate || !profileDelegate) return [creatorId];
+
+  const myDevices = await deviceDelegate.findMany({
+    where: { userId: creatorId },
+    select: { deviceHash: true },
+  });
+  if (myDevices.length === 0) return [creatorId];
+
+  const linked = await deviceDelegate.findMany({
+    where: { deviceHash: { in: myDevices.map((d) => d.deviceHash) } },
+    select: { userId: true },
+  });
+  const candidateIds = [...new Set([creatorId, ...linked.map((d) => d.userId)])];
+  if (candidateIds.length <= 1) return [creatorId];
+
+  const freeProfiles = await profileDelegate.findMany({
+    where: { userId: { in: candidateIds }, tier: 'FREE' },
+    select: { userId: true },
+  });
+  return [...new Set([creatorId, ...freeProfiles.map((p) => p.userId)])];
+}
+
+async function resolveStoredItems(
+  prisma: PrismaClient,
+  env: Env | undefined,
+  creatorId: string,
+  rawItems: RawCreatorItem[],
+  existingMap?: Map<string, { imageUrl: string | null; mediaId: string | null; attribution: string | null }>,
+): Promise<StoredItem[]> {
+  const mediaIds = [
+    ...new Set(
+      rawItems
+        .map((item) => item.mediaId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  ];
+
+  const mediaById = new Map<string, { id: string; publicUrl: string }>();
+  if (mediaIds.length > 0) {
+    const mediaRows = await prisma.uploadedMedia.findMany({
+      where: { id: { in: mediaIds }, creatorId },
+      select: { id: true, publicUrl: true },
+    });
+    for (const row of mediaRows) {
+      mediaById.set(row.id, row);
+    }
+    for (const requestedId of mediaIds) {
+      if (!mediaById.has(requestedId)) {
+        throw ApiError.badRequest('Uploaded image does not belong to this creator.', 'INVALID_MEDIA_ID');
+      }
+    }
+  }
+
+  const managedPrefix = env ? playsetMediaPublicPrefix(env) : null;
+
+  return rawItems.map((item) => {
+    const value = assertValueInRange(normalizeValue(item.value));
+    const retained = item.id !== undefined ? existingMap?.get(item.id) : undefined;
+    const fallbackImageUrl = retained?.imageUrl ?? null;
+    const fallbackMediaId = retained?.mediaId ?? null;
+    const attribution = retained?.attribution ?? null;
+
+    let imageUrl: string | null;
+    let mediaId: string | null;
+
+    if (typeof item.mediaId === 'string' && item.mediaId.length > 0) {
+      const media = mediaById.get(item.mediaId)!;
+      imageUrl = media.publicUrl;
+      mediaId = media.id;
+    } else if (item.mediaId === null || item.imageUrl === null) {
+      imageUrl = null;
+      mediaId = null;
+    } else if (item.imageUrl === undefined) {
+      imageUrl = fallbackImageUrl;
+      mediaId = fallbackMediaId;
+    } else {
+      const isRetainedLegacy = Boolean(fallbackImageUrl && item.imageUrl === fallbackImageUrl);
+      const isManaged = Boolean(managedPrefix && item.imageUrl.startsWith(managedPrefix));
+      if (!isRetainedLegacy && !isManaged) {
+        throw ApiError.badRequest(
+          'External image URLs are no longer supported. Upload an image instead.',
+          'IMAGE_UPLOAD_REQUIRED',
+        );
+      }
+      imageUrl = item.imageUrl;
+      mediaId = isRetainedLegacy ? fallbackMediaId : null;
+    }
+
+    return {
+      id: item.id,
+      name: item.name,
+      value,
+      displayValue: item.displayValue ?? value.toFixed(VALUE_SCALE),
+      imageUrl,
+      mediaId,
+      attribution,
+      sourceLabel: item.sourceLabel,
+      sourceYear: item.sourceYear ?? null,
+    };
+  });
+}
+
+async function assertNotRestricted(
+  prisma: PrismaClient,
+  creatorId: string,
+  action: 'PUBLISH',
+): Promise<void> {
+  const restrictionDelegate = (prisma as unknown as { creatorRestriction?: PrismaClient['creatorRestriction'] }).creatorRestriction;
+  if (!restrictionDelegate) return;
+  const now = new Date();
+  const hit = await restrictionDelegate.findFirst({
+    where: {
+      userId: creatorId,
+      type: { in: action === 'PUBLISH' ? ['PUBLISH_BAN', 'SUSPENDED'] : ['SUSPENDED'] },
+      liftedAt: null,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
+    select: { type: true, reason: true },
+  });
+  if (hit) {
+    throw new ApiError(
+      403,
+      hit.type === 'SUSPENDED' ? 'CREATOR_SUSPENDED' : 'CREATOR_PUBLISH_BANNED',
+      `Your account is restricted from publishing: ${hit.reason}`,
+    );
+  }
 }
 
 /** `GET /me/playsets` — the caller's own sets (any status/visibility). */
@@ -409,14 +620,54 @@ export async function getOwnedPlayset(
   return toCreatorDetail(row);
 }
 
-/** `POST /me/playsets` — new sets are PRIVATE drafts (D2). */
+/** `POST /me/playsets` — new sets are PRIVATE drafts (D2). Enforces Free/Pro slot & item caps. */
 export async function createCreatorPlayset(
   prisma: PrismaClient,
   creatorId: string,
   input: CreateCreatorPlaysetBody,
+  env?: Env,
 ): Promise<CreatorPlaysetDetail> {
+  const limits = await getCreatorLimits(prisma, creatorId);
+  if (input.items.length > limits.maxItemsPerSet) {
+    throw ApiError.badRequest(
+      `Your ${limits.tier === 'PRO' ? 'Creator Pro' : 'Free'} plan allows up to ${limits.maxItemsPerSet} items per playset.`,
+      'TIER_ITEM_LIMIT_EXCEEDED',
+    );
+  }
+
+  const ownSlots = await countActivePlaysetSlots(prisma, [creatorId]);
+  if (ownSlots >= limits.maxPlaysets) {
+    throw new ApiError(
+      403,
+      'PLAYSET_LIMIT_REACHED',
+      limits.tier === 'PRO'
+        ? `You have reached the ${limits.maxPlaysets}-playset limit. Archive an unused playset to make room.`
+        : `Free accounts can hold up to ${limits.maxPlaysets} active playsets. Archive one or upgrade to Creator Pro for 25 slots.`,
+    );
+  }
+
+  if (limits.tier === 'FREE') {
+    const linkedIds = await findLinkedFreeUserIds(prisma, creatorId);
+    if (linkedIds.length > 1) {
+      const poolSlots = await countActivePlaysetSlots(prisma, linkedIds);
+      if (poolSlots >= limits.maxPlaysets) {
+        throw new ApiError(
+          403,
+          'FREE_TIER_DEVICE_LIMIT',
+          `This device has reached the Free tier limit of ${limits.maxPlaysets} active playsets across free accounts. Upgrade to Creator Pro to unlock 25 slots.`,
+        );
+      }
+    }
+  }
+
   const id = randomUUID();
-  const items = input.items.map((item) => toStoredItem(item, null));
+  const items = await resolveStoredItems(prisma, env, creatorId, input.items);
+  const autoFlags = computeAutoFlags({
+    title: input.title,
+    description: input.description,
+    items: input.items,
+  });
+
   await prisma.playset.create({
     data: {
       id,
@@ -428,12 +679,14 @@ export async function createCreatorPlayset(
       visibility: input.visibility ?? 'PRIVATE',
       status: 'DRAFT',
       revision: 1,
+      autoFlags,
       items: {
         create: items.map((item, index) => ({
           name: item.name,
           value: item.value,
           displayValue: item.displayValue,
           imageUrl: item.imageUrl,
+          mediaId: item.mediaId,
           attribution: item.attribution,
           sourceLabel: item.sourceLabel,
           sourceYear: item.sourceYear,
@@ -455,32 +708,65 @@ export async function updateCreatorPlayset(
   creatorId: string,
   id: string,
   input: UpdateCreatorPlaysetBody,
+  env?: Env,
 ): Promise<CreatorPlaysetDetail> {
   const existing = await prisma.playset.findFirst({
     where: { id, creatorId },
-    include: { items: { select: { id: true, imageUrl: true, attribution: true } } },
+    include: {
+      items: { select: { id: true, imageUrl: true, mediaId: true, attribution: true } },
+    },
   });
   if (!existing) throw ApiError.notFound('Playset not found.');
   if (existing.status === 'ARCHIVED') {
     throw new ApiError(409, 'SET_ARCHIVED', 'Archived playsets cannot be edited.');
   }
+  if (existing.moderationState === 'REMOVED') {
+    throw new ApiError(
+      403,
+      'PLAYSET_REMOVED_BY_MODERATION',
+      'This playset was removed by moderation and cannot be edited.',
+    );
+  }
 
-  const retainedImage = new Map(existing.items.map((item) => [item.id, item.imageUrl]));
-  const retainedAttribution = new Map(existing.items.map((item) => [item.id, item.attribution]));
+  const limits = await getCreatorLimits(prisma, creatorId);
+  if (input.items.length > limits.maxItemsPerSet) {
+    throw ApiError.badRequest(
+      `Your ${limits.tier === 'PRO' ? 'Creator Pro' : 'Free'} plan allows up to ${limits.maxItemsPerSet} items per playset.`,
+      'TIER_ITEM_LIMIT_EXCEEDED',
+    );
+  }
+
+  const existingMap = new Map(
+    existing.items.map((item) => [
+      item.id,
+      {
+        imageUrl: item.imageUrl,
+        mediaId: item.mediaId ?? null,
+        attribution: item.attribution,
+      },
+    ]),
+  );
   const seen = new Set<string>();
-  const items = input.items.map((item) => {
+  for (const item of input.items) {
     if (item.id !== undefined) {
       if (seen.has(item.id)) {
         throw ApiError.badRequest('Duplicate item id.', 'DUPLICATE_ITEM_ID');
       }
       seen.add(item.id);
-      if (!retainedImage.has(item.id)) {
+      if (!existingMap.has(item.id)) {
         throw ApiError.badRequest('Item id does not belong to this playset.', 'INVALID_ITEM_ID');
       }
     }
-    const imageUrl = item.id !== undefined ? retainedImage.get(item.id) ?? null : null;
-    return { ...toStoredItem(item, imageUrl), attribution: item.id !== undefined ? retainedAttribution.get(item.id) ?? null : null };
+  }
+
+  const items = await resolveStoredItems(prisma, env, creatorId, input.items, existingMap);
+  const autoFlags = computeAutoFlags({
+    title: input.title,
+    description: input.description,
+    items: input.items,
   });
+  const nextModerationState: ModerationState =
+    existing.moderationState === 'APPROVED' ? 'UNREVIEWED' : existing.moderationState;
 
   await prisma.$transaction(async (tx) => {
     const guarded = await tx.playset.updateMany({
@@ -492,6 +778,8 @@ export async function updateCreatorPlayset(
         metricUnit: input.metricUnit,
         visibility: input.visibility,
         status: 'DRAFT',
+        moderationState: nextModerationState,
+        autoFlags,
         revision: { increment: 1 },
       },
     });
@@ -509,6 +797,7 @@ export async function updateCreatorPlayset(
           value: item.value,
           displayValue: item.displayValue,
           imageUrl: item.imageUrl,
+          mediaId: item.mediaId,
           attribution: item.attribution,
           sourceLabel: item.sourceLabel,
           sourceYear: item.sourceYear,
@@ -528,20 +817,31 @@ export async function publishCreatorPlayset(
   id: string,
   expectedRevision: number,
 ): Promise<CreatorPlaysetDetail> {
+  await assertNotRestricted(prisma, creatorId, 'PUBLISH');
+
   const existing = await prisma.playset.findFirst({
     where: { id, creatorId },
-    include: { items: { select: { value: true } } },
+    include: { items: { select: { name: true, sourceLabel: true, value: true } } },
   });
   if (!existing) throw ApiError.notFound('Playset not found.');
   if (existing.status === 'ARCHIVED') {
     throw new ApiError(409, 'SET_ARCHIVED', 'Archived playsets cannot be published.');
   }
+  if (existing.moderationState === 'REMOVED') {
+    throw new ApiError(
+      403,
+      'PLAYSET_REMOVED_BY_MODERATION',
+      'This playset was removed by moderation and cannot be republished.',
+    );
+  }
 
+  const limits = await getCreatorLimits(prisma, creatorId);
+  const maxItems = Math.min(CREATOR_ITEMS_MAX, limits.maxItemsPerSet);
   const itemCount = existing.items.length;
-  if (itemCount < CREATOR_PUBLISH_MIN_ITEMS || itemCount > CREATOR_ITEMS_MAX) {
+  if (itemCount < CREATOR_PUBLISH_MIN_ITEMS || itemCount > maxItems) {
     throw ApiError.badRequest(
-      `A published playset needs between ${CREATOR_PUBLISH_MIN_ITEMS} and ${CREATOR_ITEMS_MAX} items.`,
-      'PUBLISH_ITEMS_OUT_OF_RANGE',
+      `A published playset needs between ${CREATOR_PUBLISH_MIN_ITEMS} and ${maxItems} items.`,
+      itemCount > limits.maxItemsPerSet ? 'TIER_ITEM_LIMIT_EXCEEDED' : 'PUBLISH_ITEMS_OUT_OF_RANGE',
     );
   }
 
@@ -561,9 +861,20 @@ export async function publishCreatorPlayset(
     );
   }
 
+  const autoFlags = computeAutoFlags({
+    title: existing.title,
+    description: existing.description,
+    items: existing.items,
+  });
+
   const guarded = await prisma.playset.updateMany({
     where: { id, creatorId, revision: expectedRevision },
-    data: { status: 'PUBLISHED', revision: { increment: 1 } },
+    data: {
+      status: 'PUBLISHED',
+      publishedAt: existing.publishedAt ?? new Date(),
+      autoFlags,
+      revision: { increment: 1 },
+    },
   });
   if (guarded.count === 0) {
     throw ApiError.conflict('Playset changed since it was loaded.', 'REVISION_CONFLICT');
@@ -594,7 +905,9 @@ export async function unpublishCreatorPlayset(
   return getOwnedPlayset(prisma, creatorId, id);
 }
 
-/** `POST /me/playsets/:id/archive` — idempotent; no revision bump if archived (D3). */
+const FREE_ARCHIVE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+/** `POST /me/playsets/:id/archive` — idempotent; frees a slot (24h cooldown on Free tier). */
 export async function archiveCreatorPlayset(
   prisma: PrismaClient,
   creatorId: string,
@@ -605,6 +918,34 @@ export async function archiveCreatorPlayset(
   if (!existing) throw ApiError.notFound('Playset not found.');
   if (existing.status === 'ARCHIVED') {
     return getOwnedPlayset(prisma, creatorId, id);
+  }
+  if (existing.moderationState === 'REMOVED') {
+    throw new ApiError(
+      403,
+      'PLAYSET_REMOVED_BY_MODERATION',
+      'Moderator-removed playsets still count against your slots and cannot be archived.',
+    );
+  }
+
+  const limits = await getCreatorLimits(prisma, creatorId);
+  if (limits.tier === 'FREE') {
+    const cooldownSince = new Date(Date.now() - FREE_ARCHIVE_COOLDOWN_MS);
+    const recentArchived = await prisma.playset.findFirst({
+      where: {
+        creatorId,
+        status: 'ARCHIVED',
+        id: { not: id },
+        updatedAt: { gt: cooldownSince },
+      },
+      select: { id: true },
+    });
+    if (recentArchived) {
+      throw new ApiError(
+        429,
+        'ARCHIVE_COOLDOWN',
+        'Free accounts can archive at most one playset every 24 hours. Upgrade to Creator Pro for 25 slots.',
+      );
+    }
   }
 
   const guarded = await prisma.playset.updateMany({

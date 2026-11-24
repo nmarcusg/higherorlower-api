@@ -270,6 +270,7 @@ async function loadStartContent(tx: Tx, playsetId: string, now: number): Promise
     WHERE "id" = ${playsetId}
       AND "status" = 'PUBLISHED'
       AND "visibility" IN ('PUBLIC', 'UNLISTED')
+      AND "moderationState" != 'REMOVED'
     FOR UPDATE
   `;
   if (!rows[0]) {
@@ -1154,5 +1155,67 @@ export async function markDisconnectForfeit(
       data: { eliminated: true, eliminationReason: 'DISCONNECT_FORFEIT' },
     });
     return updated.count > 0;
+  });
+}
+
+/** Admin moderation intervention: force-cancel any non-terminal room. */
+export async function adminForceEndRoom(
+  prisma: PrismaClient,
+  sessionId: string,
+  now: number = Date.now(),
+): Promise<{ sessionId: string; roomCode: string | null; previousStatus: string }> {
+  return prisma.$transaction(async (tx) => {
+    if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+    const session = await tx.gameSession.findUnique({
+      where: { id: sessionId },
+      select: { id: true, kind: true, status: true, roomCode: true },
+    });
+    if (!session || session.kind !== 'ROOM') throw ApiError.notFound('Room not found.');
+    if (session.status === 'FINISHED' || session.status === 'CANCELLED') {
+      throw ApiError.conflict(`Room is already ${session.status.toLowerCase()}.`, 'ROOM_ALREADY_TERMINAL');
+    }
+    await cancelRoomInTransaction(tx, sessionId, now);
+    return { sessionId: session.id, roomCode: session.roomCode, previousStatus: session.status };
+  });
+}
+
+/** Admin intervention: remove/revoke a participant from a room. */
+export async function adminKickParticipant(
+  prisma: PrismaClient,
+  sessionId: string,
+  targetActorId: string,
+  now: number = Date.now(),
+): Promise<{ sessionId: string; actorId: string }> {
+  return prisma.$transaction(async (tx) => {
+    if (!(await lockSessionById(tx, sessionId))) throw ApiError.notFound('Room not found.');
+    const session = await tx.gameSession.findUnique({
+      where: { id: sessionId },
+      select: { id: true, kind: true, hostActorId: true, status: true },
+    });
+    if (!session || session.kind !== 'ROOM') throw ApiError.notFound('Room not found.');
+    const updated = await tx.gameResult.updateMany({
+      where: { sessionId, actorId: targetActorId, status: 'ACTIVE' },
+      data: {
+        status: 'ABANDONED',
+        finishedAt: new Date(now),
+        credentialExpiresAt: new Date(now),
+      },
+    });
+    if (updated.count === 0) {
+      throw ApiError.notFound('Active participant not found in this room.');
+    }
+    if (session.hostActorId === targetActorId) {
+      const nextHost = await tx.gameResult.findFirst({
+        where: { sessionId, role: 'PLAYER', status: 'ACTIVE', actorId: { not: targetActorId } },
+        orderBy: { createdAt: 'asc' },
+      });
+      if (nextHost) {
+        await tx.gameSession.update({
+          where: { id: sessionId },
+          data: { hostActorId: nextHost.actorId, hostTokenHash: nextHost.tokenHash },
+        });
+      }
+    }
+    return { sessionId, actorId: targetActorId };
   });
 }

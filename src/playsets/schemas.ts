@@ -70,6 +70,7 @@ const creatorItemFields = {
   value: creatorItemValue,
   displayValue: z.string().max(CREATOR_DISPLAY_VALUE_MAX).optional(),
   imageUrl: creatorImageUrl.nullable().optional(),
+  mediaId: z.string().uuid().nullable().optional(),
   sourceLabel: z.string().min(1).max(CREATOR_SOURCE_LABEL_MAX),
   sourceYear: z.number().int().nullable().optional(),
 };
@@ -120,6 +121,15 @@ export const revisionBodySchema = z
   .object({ expectedRevision: z.number().int().min(1) })
   .strict();
 
+export const reportPlaysetSchema = z
+  .object({
+    reason: z.enum(['OFFENSIVE', 'SEXUAL', 'SPAM', 'MISLEADING', 'COPYRIGHT', 'OTHER']),
+    details: z.string().trim().max(500).optional(),
+    deviceId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
+  })
+  .strict();
+
 export type CreateCreatorPlaysetBody = z.infer<typeof createCreatorPlaysetSchema>;
 export type UpdateCreatorPlaysetBody = z.infer<typeof updateCreatorPlaysetSchema>;
 export type RevisionBody = z.infer<typeof revisionBodySchema>;
+export type ReportPlaysetBody = z.infer<typeof reportPlaysetSchema>;

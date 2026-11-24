@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
+import { assertFeatureEnabled } from '../admin/flags';
 import { requireGameToken } from '../middleware/game-auth';
 import { actorRateLimit, sessionCreateRateLimit } from '../middleware/rate-limit';
 import { ApiError } from '../middleware/error-handler';
+import { recordVisitorPing } from '../telemetry/service';
 import {
   createRoomSchema,
   joinRoomSchema,
@@ -49,8 +51,20 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
 
   router.post('/', sessionCreateRateLimit(env), async (req, res, next) => {
     try {
+      await assertFeatureEnabled(
+        prisma,
+        env,
+        'rooms.create.enabled',
+        'Room creation is temporarily paused by administrators.',
+      );
       const body = createRoomSchema.parse(req.body);
       const result = await createRoom(prisma, body, env.gameTokenTtlDays);
+      if ((prisma as unknown as { dailyVisitor?: unknown }).dailyVisitor) {
+        void recordVisitorPing(prisma, env, {
+          deviceId: body.deviceId ?? req.header('x-device-id') ?? undefined,
+          ip: req.ip,
+        }).catch(() => undefined);
+      }
       res.status(201).json(result);
     } catch (err) {
       next(err);
@@ -60,7 +74,14 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
   router.post('/spectate', sessionCreateRateLimit(env), async (req, res, next) => {
     try {
       const body = joinRoomSchema.parse(req.body);
-      res.status(201).json(await createSpectator(prisma, body, env.gameTokenTtlDays));
+      const result = await createSpectator(prisma, body, env.gameTokenTtlDays);
+      if ((prisma as unknown as { dailyVisitor?: unknown }).dailyVisitor) {
+        void recordVisitorPing(prisma, env, {
+          deviceId: body.deviceId ?? req.header('x-device-id') ?? undefined,
+          ip: req.ip,
+        }).catch(() => undefined);
+      }
+      res.status(201).json(result);
     } catch (err) {
       next(err);
     }
@@ -71,6 +92,12 @@ export function createRoomsRouter({ prisma, env, roomRuntime }: RoomsRouterDeps)
       const body = joinRoomSchema.parse(req.body);
       const result = await joinRoom(prisma, body, env.gameTokenTtlDays);
       await roomRuntime?.notifyLobbyChanged(result.sessionId);
+      if ((prisma as unknown as { dailyVisitor?: unknown }).dailyVisitor) {
+        void recordVisitorPing(prisma, env, {
+          deviceId: body.deviceId ?? req.header('x-device-id') ?? undefined,
+          ip: req.ip,
+        }).catch(() => undefined);
+      }
       res.json(result);
     } catch (err) {
       next(err);

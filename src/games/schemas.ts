@@ -12,11 +12,18 @@ const sessionId = z
   .max(64)
   .regex(/^[A-Za-z0-9-]+$/, 'Invalid session id.');
 
+const deviceId = z
+  .string()
+  .min(8)
+  .max(64)
+  .regex(/^[A-Za-z0-9_-]+$/, 'Invalid device id.');
+
 /** `POST /sessions`. Strict: unknown authority fields are rejected. */
 export const createSessionSchema = z
   .object({
     playsetId: identifier,
     mode: z.enum(['CLASSIC', 'TIME_ATTACK']),
+    deviceId: deviceId.optional(),
   })
   .strict();
 

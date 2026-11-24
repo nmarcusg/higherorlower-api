@@ -1,6 +1,7 @@
 import express, { Router } from 'express';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
+import { assertFeatureEnabled } from '../admin/flags';
 import { createRequireCreator, type CreatorVerifier } from '../middleware/creator-auth';
 import { creatorRateLimit } from '../middleware/rate-limit';
 import {
@@ -58,7 +59,7 @@ export function createCreatorPlaysetsRouter({
 }: CreatorRouterDeps): Router {
   const router = Router();
 
-  router.use(createRequireCreator(env, { verify: verifyCreator }));
+  router.use(createRequireCreator(env, { verify: verifyCreator, prisma }));
   router.use(express.json({ limit: CREATOR_JSON_LIMIT }));
   router.use(creatorRateLimit(env));
 
@@ -75,7 +76,7 @@ export function createCreatorPlaysetsRouter({
   router.post('/', async (req, res, next) => {
     try {
       const body = createCreatorPlaysetSchema.parse(req.body);
-      const playset = await createCreatorPlayset(prisma, creatorIdOf(res), body);
+      const playset = await createCreatorPlayset(prisma, creatorIdOf(res), body, env);
       res.status(201).json(playset);
     } catch (err) {
       next(err);
@@ -96,7 +97,7 @@ export function createCreatorPlaysetsRouter({
     try {
       const { id } = playsetIdParamSchema.parse(req.params);
       const body = updateCreatorPlaysetSchema.parse(req.body);
-      const playset = await updateCreatorPlayset(prisma, creatorIdOf(res), id, body);
+      const playset = await updateCreatorPlayset(prisma, creatorIdOf(res), id, body, env);
       res.json(playset);
     } catch (err) {
       next(err);
@@ -105,6 +106,12 @@ export function createCreatorPlaysetsRouter({
 
   router.post('/:id/publish', async (req, res, next) => {
     try {
+      await assertFeatureEnabled(
+        prisma,
+        env,
+        'creator.publish.enabled',
+        'Publishing playsets is temporarily disabled by administrators.',
+      );
       const { id } = playsetIdParamSchema.parse(req.params);
       const { expectedRevision } = revisionBodySchema.parse(req.body);
       const playset = await publishCreatorPlayset(prisma, creatorIdOf(res), id, expectedRevision);

@@ -1,6 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
+import { extractDeviceIdHeader, hashPrivacyKey, utcDayDate } from '../admin/privacy';
+import { ipv6SafeKey } from './rate-limit';
 import { ApiError } from './error-handler';
 
 /**
@@ -40,6 +44,9 @@ const DEFAULT_TIMEOUT_MS = 4_000;
 export interface VerifiedCreator {
   /** Supabase user id (`user.id`) — used as the server-derived `creatorId`. */
   id: string;
+  email?: string | null;
+  displayName?: string | null;
+  authProvider?: string | null;
 }
 
 /** Verifies an access token and returns the authenticated creator. */
@@ -70,7 +77,30 @@ export function createSupabaseVerifier(url: string, anonKey: string): CreatorVer
       err.status = typeof error?.status === 'number' ? error.status : 401;
       throw err;
     }
-    return { id: data.user.id };
+    const user = data.user;
+    const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+    const customClaims =
+      meta.custom_claims && typeof meta.custom_claims === 'object'
+        ? (meta.custom_claims as Record<string, unknown>)
+        : {};
+    const appMeta = (user.app_metadata ?? {}) as Record<string, unknown>;
+    const displayNameCandidate =
+      (typeof meta.full_name === 'string' && meta.full_name) ||
+      (typeof meta.name === 'string' && meta.name) ||
+      (typeof customClaims.global_name === 'string' && customClaims.global_name) ||
+      (typeof meta.preferred_username === 'string' && meta.preferred_username) ||
+      (user.email ? user.email.split('@')[0] : null);
+    const providerCandidate =
+      (typeof appMeta.provider === 'string' && appMeta.provider) ||
+      (Array.isArray(user.identities) && typeof user.identities[0]?.provider === 'string'
+        ? user.identities[0].provider
+        : 'oauth');
+    return {
+      id: user.id,
+      email: user.email ?? null,
+      displayName: displayNameCandidate ?? 'Creator',
+      authProvider: providerCandidate,
+    };
   };
 }
 
@@ -94,6 +124,127 @@ export interface RequireCreatorOptions {
   /** Injection seam for tests; defaults to the Supabase-backed verifier. */
   verify?: CreatorVerifier;
   timeoutMs?: number;
+  /** Optional Prisma client to upsert CreatorProfile, link devices, and check suspensions. */
+  prisma?: PrismaClient;
+  /** Set false to skip profile sync / suspension lookup (defaults true when prisma is provided). */
+  syncProfile?: boolean;
+}
+
+const CLAIM_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generateClaimCode(): string {
+  const bytes = randomBytes(6);
+  let out = 'HL-';
+  for (let i = 0; i < 6; i += 1) {
+    out += CLAIM_CODE_ALPHABET[bytes[i]! % CLAIM_CODE_ALPHABET.length];
+  }
+  return out;
+}
+
+function slugHandle(creator: VerifiedCreator): string {
+  const rawBase =
+    (creator.displayName || creator.email?.split('@')[0] || 'creator')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '')
+      .slice(0, 18) || 'creator';
+  const suffix = creator.id.replace(/[^a-zA-Z0-9]/g, '').toLowerCase().slice(0, 6) || 'user';
+  return `${rawBase}-${suffix}`;
+}
+
+async function syncCreatorState(
+  prisma: PrismaClient,
+  env: Env,
+  req: Request,
+  creator: VerifiedCreator,
+): Promise<void> {
+  const now = new Date();
+  const profileDelegate = (prisma as unknown as { creatorProfile?: PrismaClient['creatorProfile'] }).creatorProfile;
+  if (profileDelegate) {
+    const existing = await profileDelegate.findUnique({ where: { userId: creator.id } });
+    if (existing) {
+      await profileDelegate.update({
+        where: { userId: creator.id },
+        data: {
+          lastSeenAt: now,
+          ...(creator.email ? { email: creator.email } : {}),
+          ...(creator.displayName ? { displayName: creator.displayName } : {}),
+          ...(creator.authProvider ? { authProvider: creator.authProvider } : {}),
+        },
+      });
+    } else {
+      const ipKey = ipv6SafeKey(typeof req.ip === 'string' ? req.ip : undefined);
+      const signupIpHash = ipKey !== 'unknown' ? hashPrivacyKey('ip', ipKey, env.privacySalt) : null;
+      const baseHandle = slugHandle(creator);
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          await profileDelegate.create({
+            data: {
+              userId: creator.id,
+              handle: attempt === 0 ? baseHandle : `${baseHandle.slice(0, 22)}-${randomBytes(2).toString('hex')}`,
+              displayName: creator.displayName || 'Creator',
+              email: creator.email ?? null,
+              authProvider: creator.authProvider || 'oauth',
+              tier: 'FREE',
+              maxPlaysets: 3,
+              maxItemsPerSet: 50,
+              kofiClaimCode: generateClaimCode(),
+              signupIpHash,
+              lastSeenAt: now,
+            },
+          });
+          break;
+        } catch (err) {
+          const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+          if (code === 'P2002' && attempt < 3) continue;
+          // Another concurrent request created the profile for userId first.
+          if (code === 'P2002') break;
+          throw err;
+        }
+      }
+    }
+  }
+
+  const deviceId = extractDeviceIdHeader(req);
+  if (deviceId) {
+    const deviceHash = hashPrivacyKey('device', deviceId, env.privacySalt);
+    const deviceDelegate = (prisma as unknown as { creatorDevice?: PrismaClient['creatorDevice'] }).creatorDevice;
+    if (deviceDelegate) {
+      await deviceDelegate.upsert({
+        where: { userId_deviceHash: { userId: creator.id, deviceHash } },
+        create: { userId: creator.id, deviceHash, firstSeen: now, lastSeen: now },
+        update: { lastSeen: now },
+      });
+    }
+    const visitorDelegate = (prisma as unknown as { dailyVisitor?: PrismaClient['dailyVisitor'] }).dailyVisitor;
+    if (visitorDelegate) {
+      const today = utcDayDate(now.getTime());
+      await visitorDelegate.upsert({
+        where: { day_visitorHash: { day: today, visitorHash: deviceHash } },
+        create: { day: today, visitorHash: deviceHash, isCreator: true, firstSeen: now, lastSeen: now },
+        update: { isCreator: true, lastSeen: now },
+      });
+    }
+  }
+
+  const restrictionDelegate = (prisma as unknown as { creatorRestriction?: PrismaClient['creatorRestriction'] }).creatorRestriction;
+  if (restrictionDelegate) {
+    const activeSuspension = await restrictionDelegate.findFirst({
+      where: {
+        userId: creator.id,
+        type: 'SUSPENDED',
+        liftedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      select: { reason: true },
+    });
+    if (activeSuspension) {
+      throw new ApiError(
+        403,
+        'CREATOR_SUSPENDED',
+        `Your creator account is suspended: ${activeSuspension.reason}`,
+      );
+    }
+  }
 }
 
 /**
@@ -114,6 +265,8 @@ export function createRequireCreator(
       ? createSupabaseVerifier(env.supabase.url, env.supabase.anonKey)
       : undefined);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const prisma = options.prisma;
+  const shouldSyncProfile = Boolean(prisma && options.syncProfile !== false);
 
   return async function requireCreator(
     req: Request,
@@ -131,11 +284,9 @@ export function createRequireCreator(
       return;
     }
 
+    let creator: VerifiedCreator;
     try {
-      const creator = await withTimeout(verify(jwt), timeoutMs);
-      // Server-derived identity only; never from the request body.
-      res.locals.creatorId = creator.id;
-      next();
+      creator = await withTimeout(verify(jwt), timeoutMs);
     } catch (err) {
       const status =
         typeof err === 'object' && err !== null
@@ -152,6 +303,22 @@ export function createRequireCreator(
       }
       // 5xx, timeout, or network failure: upstream unavailable. Fail closed.
       next(new ApiError(503, 'IDENTITY_PROVIDER_UNAVAILABLE', 'Authentication service unavailable.'));
+      return;
     }
+
+    // Server-derived identity only; never from the request body.
+    res.locals.creatorId = creator.id;
+    res.locals.creator = creator;
+
+    if (shouldSyncProfile && prisma) {
+      try {
+        await syncCreatorState(prisma, env, req, creator);
+      } catch (err) {
+        next(err);
+        return;
+      }
+    }
+
+    next();
   };
 }

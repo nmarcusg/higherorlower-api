@@ -84,6 +84,57 @@ enum CatalogRefreshStatus {
   FAILED
 }
 
+enum StaffRole {
+  MODERATOR
+  ADMIN
+}
+
+enum CreatorTier {
+  FREE
+  PRO
+}
+
+enum ModerationState {
+  UNREVIEWED
+  APPROVED
+  HIDDEN
+  REMOVED
+}
+
+enum ReportReason {
+  OFFENSIVE
+  SEXUAL
+  SPAM
+  MISLEADING
+  COPYRIGHT
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  RESOLVED
+  DISMISSED
+}
+
+enum CreatorRestrictionType {
+  PUBLISH_BAN
+  SUSPENDED
+}
+
+enum PaymentProvider {
+  XENDIT
+  KOFI
+  ADMIN_GRANT
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  UNMATCHED
+  FAILED
+  REFUNDED
+}
+
 /// Backend-owned category metadata.
 ///
 /// `playsetId` is a logical link with no foreign key, matching the existing
@@ -115,23 +166,31 @@ model Category {
 }
 
 model Playset {
-  id          String            @id
-  creatorId   String?
-  title       String
-  description String
-  metricName  String
-  metricUnit  String
-  visibility  PlaysetVisibility @default(PUBLIC)
-  status      PlaysetStatus     @default(DRAFT)
-  revision    Int               @default(1)
-  createdAt   DateTime          @default(now())
-  updatedAt   DateTime          @updatedAt
+  id               String            @id
+  creatorId        String?
+  title            String
+  description      String
+  metricName       String
+  metricUnit       String
+  visibility       PlaysetVisibility @default(PUBLIC)
+  status           PlaysetStatus     @default(DRAFT)
+  revision         Int               @default(1)
+  moderationState  ModerationState   @default(UNREVIEWED)
+  moderationReason String?
+  moderatedAt      DateTime?
+  moderatedBy      String?
+  publishedAt      DateTime?
+  autoFlags        String[]          @default([])
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
 
   items    PlaysetItem[]
   sessions GameSession[]
+  reports  PlaysetReport[]
 
   @@index([visibility, status])
   @@index([creatorId])
+  @@index([moderationState, status, visibility])
   @@map("playsets")
 }
 
@@ -142,14 +201,17 @@ model PlaysetItem {
   value        Decimal @db.Decimal(30, 6)
   displayValue String
   imageUrl     String?
+  mediaId      String?
   attribution  String?
   sourceLabel  String
   sourceYear   Int?
   sortOrder    Int     @default(0)
 
-  playset Playset @relation(fields: [playsetId], references: [id], onDelete: Cascade)
+  playset Playset        @relation(fields: [playsetId], references: [id], onDelete: Cascade)
+  media   UploadedMedia? @relation(fields: [mediaId], references: [id], onDelete: SetNull)
 
   @@index([playsetId])
+  @@index([mediaId])
   @@map("playset_items")
 }
 
@@ -176,6 +238,8 @@ model GameSession {
 
   @@index([playsetId])
   @@index([status])
+  @@index([createdAt])
+  @@index([finishedAt])
   @@map("game_sessions")
 }
 
@@ -204,4 +268,177 @@ model GameResult {
   @@index([sessionId])
   @@index([tokenHash])
   @@map("game_results")
+}
+
+model StaffMember {
+  userId    String    @id
+  role      StaffRole
+  email     String?
+  grantedBy String?
+  createdAt DateTime  @default(now())
+  revokedAt DateTime?
+
+  @@map("staff_members")
+}
+
+model CreatorProfile {
+  userId         String      @id
+  handle         String      @unique
+  displayName    String
+  email          String?
+  authProvider   String
+  tier           CreatorTier @default(FREE)
+  maxPlaysets    Int         @default(3)
+  maxItemsPerSet Int         @default(50)
+  proUnlockedAt  DateTime?
+  kofiClaimCode  String      @unique
+  signupIpHash   String?
+  createdAt      DateTime    @default(now())
+  lastSeenAt     DateTime    @default(now())
+
+  @@index([email])
+  @@index([signupIpHash])
+  @@map("creator_profiles")
+}
+
+model CreatorDevice {
+  userId     String
+  deviceHash String
+  firstSeen  DateTime @default(now())
+  lastSeen   DateTime @default(now())
+
+  @@id([userId, deviceHash])
+  @@index([deviceHash])
+  @@map("creator_devices")
+}
+
+model UploadedMedia {
+  id          String   @id @default(uuid())
+  creatorId   String
+  storagePath String   @unique
+  publicUrl   String
+  sha256      String
+  byteSize    Int
+  width       Int
+  height      Int
+  createdAt   DateTime @default(now())
+
+  items PlaysetItem[]
+
+  @@index([creatorId])
+  @@index([sha256])
+  @@map("uploaded_media")
+}
+
+model BlockedMediaHash {
+  sha256    String   @id
+  reason    String
+  blockedBy String
+  createdAt DateTime @default(now())
+
+  @@map("blocked_media_hashes")
+}
+
+model PlaysetReport {
+  id             String       @id @default(uuid())
+  playsetId      String
+  reporterKey    String
+  reason         ReportReason
+  details        String?
+  status         ReportStatus @default(OPEN)
+  resolvedBy     String?
+  resolvedAt     DateTime?
+  resolutionNote String?
+  createdAt      DateTime     @default(now())
+
+  playset Playset @relation(fields: [playsetId], references: [id], onDelete: Cascade)
+
+  @@unique([playsetId, reporterKey])
+  @@index([status, createdAt])
+  @@index([playsetId, status])
+  @@map("playset_reports")
+}
+
+model CreatorRestriction {
+  id        String                 @id @default(uuid())
+  userId    String
+  type      CreatorRestrictionType
+  reason    String
+  createdBy String
+  createdAt DateTime               @default(now())
+  expiresAt DateTime?
+  liftedAt  DateTime?
+  liftedBy  String?
+
+  @@index([userId, type, liftedAt])
+  @@map("creator_restrictions")
+}
+
+model AdminAuditLog {
+  id          String    @id @default(uuid())
+  actorUserId String
+  actorRole   StaffRole
+  action      String
+  targetType  String
+  targetId    String
+  reason      String?
+  metadata    Json?
+  createdAt   DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([targetType, targetId])
+  @@index([actorUserId, createdAt])
+  @@map("admin_audit_log")
+}
+
+model DailyVisitor {
+  day         DateTime @db.Date
+  visitorHash String
+  isCreator   Boolean  @default(false)
+  firstSeen   DateTime @default(now())
+  lastSeen    DateTime @default(now())
+
+  @@id([day, visitorHash])
+  @@index([day, isCreator])
+  @@map("daily_visitors")
+}
+
+model DailyMetric {
+  day       DateTime @db.Date
+  metric    String
+  dimension String   @default("")
+  value     Float
+  updatedAt DateTime @updatedAt
+
+  @@id([day, metric, dimension])
+  @@index([metric, day])
+  @@map("daily_metrics")
+}
+
+model Payment {
+  id          String          @id @default(uuid())
+  userId      String?
+  provider    PaymentProvider
+  providerRef String
+  status      PaymentStatus
+  amountMinor Int
+  currency    String
+  payerEmail  String?
+  rawMeta     Json?
+  createdAt   DateTime        @default(now())
+  completedAt DateTime?
+
+  @@unique([provider, providerRef])
+  @@index([userId])
+  @@index([status, createdAt])
+  @@map("payments")
+}
+
+model AppSetting {
+  key       String   @id
+  value     Json
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+
+  @@map("app_settings")
 }

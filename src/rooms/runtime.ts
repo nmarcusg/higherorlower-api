@@ -219,6 +219,80 @@ export class RoomRuntime {
     return this.rooms.has(sessionId);
   }
 
+  /** Read-only live snapshot of connected sockets and active rooms for Admin Console. */
+  adminSnapshot(): {
+    activeRooms: number;
+    lobbyRooms: number;
+    postmatchRooms: number;
+    connectedSockets: number;
+    rooms: Array<{
+      sessionId: string;
+      roomCode: string;
+      mode: string;
+      phase: string;
+      status: string;
+      playerCount: number;
+      connectedPlayers: number;
+      connectedSpectators: number;
+      hostActorId: string;
+    }>;
+  } {
+    const lobbyIds = new Set<string>();
+    let connectedSockets = 0;
+
+    for (const [sid, map] of this.lobbySockets) {
+      if (map.size > 0) lobbyIds.add(sid);
+      connectedSockets += map.size;
+    }
+    for (const [sid, map] of this.lobbySpectators) {
+      if (map.size > 0) lobbyIds.add(sid);
+      connectedSockets += map.size;
+    }
+
+    let activeRooms = 0;
+    let retainedTerminal = 0;
+    const rooms: Array<{
+      sessionId: string;
+      roomCode: string;
+      mode: string;
+      phase: string;
+      status: string;
+      playerCount: number;
+      connectedPlayers: number;
+      connectedSpectators: number;
+      hostActorId: string;
+    }> = [];
+
+    for (const room of this.rooms.values()) {
+      connectedSockets += room.sockets.size + room.spectators.size;
+      if (room.terminalStatus === null) activeRooms += 1;
+      else retainedTerminal += 1;
+      rooms.push({
+        sessionId: room.sessionId,
+        roomCode: room.roomCode,
+        mode: room.engine.mode,
+        phase: room.terminalStatus ?? room.engine.phase,
+        status: room.terminalStatus ?? 'RUNNING',
+        playerCount: room.engine.standings().length,
+        connectedPlayers: room.sockets.size,
+        connectedSpectators: room.spectators.size,
+        hostActorId: room.hostActorId,
+      });
+    }
+
+    for (const post of this.recoveredPostmatches.values()) {
+      connectedSockets += post.sockets.size + post.spectators.size;
+    }
+
+    return {
+      activeRooms,
+      lobbyRooms: lobbyIds.size,
+      postmatchRooms: this.recoveredPostmatches.size + retainedTerminal,
+      connectedSockets,
+      rooms,
+    };
+  }
+
   /** Load a RUNNING room into memory. Concurrent callers share one load. */
   /**
    * Push a fresh lobby snapshot to every socket parked in this lobby. Joins,

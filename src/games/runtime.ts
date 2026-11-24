@@ -119,6 +119,30 @@ export class GameRuntime {
     return this.sessions.size;
   }
 
+  /** Read-only summary of live solo sessions for the Admin Console. */
+  stats(): {
+    liveSessions: number;
+    running: number;
+    finalizing: number;
+    finished: number;
+  } {
+    let running = 0;
+    let finalizing = 0;
+    let finished = 0;
+    for (const session of this.sessions.values()) {
+      const status = this.statusOf(session);
+      if (status === 'RUNNING') running += 1;
+      else if (status === 'FINALIZING') finalizing += 1;
+      else if (status === 'FINISHED') finished += 1;
+    }
+    return {
+      liveSessions: this.sessions.size,
+      running,
+      finalizing,
+      finished,
+    };
+  }
+
   now(): number {
     return this.clock.now();
   }

@@ -139,3 +139,23 @@ export function creatorRateLimit(
     },
   });
 }
+
+/** Per-staff admin console limiter (240/min default scaled by windowMs). */
+export function adminRateLimit(env: Env): RateLimitRequestHandler {
+  return creatorRateLimit(env, Math.max(240, env.rateLimit.readMax));
+}
+
+/** Strict IP-keyed limiter for anonymous/visitor playset reporting (20/min default). */
+export function reportRateLimit(env: Env): RateLimitRequestHandler {
+  return base(env, Math.min(20, env.rateLimit.sessionMax));
+}
+
+/** Per-creator limiter for image upload endpoint (30/min default). */
+export function mediaUploadRateLimit(env: Env): RateLimitRequestHandler {
+  return creatorRateLimit(env, Math.min(60, Math.max(30, env.rateLimit.sessionMax)));
+}
+
+/** Light telemetry limiter for daily visitor pings (120/min default). */
+export function telemetryRateLimit(env: Env): RateLimitRequestHandler {
+  return base(env, Math.max(120, env.rateLimit.max));
+}

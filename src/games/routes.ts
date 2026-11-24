@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import type { PrismaClient } from '@prisma/client';
 import type { Env } from '../env';
+import { assertFeatureEnabled } from '../admin/flags';
 import { requireGameToken } from '../middleware/game-auth';
 import { actorRateLimit, sessionCreateRateLimit } from '../middleware/rate-limit';
+import { recordVisitorPing } from '../telemetry/service';
 import type { GameRuntime } from './runtime';
 import { createSessionSchema, sessionIdParamSchema, submitAnswerSchema } from './schemas';
 import {
@@ -24,8 +26,20 @@ export function createGamesRouter({ prisma, runtime, env }: GamesRouterDeps): Ro
 
   router.post('/sessions', sessionCreateRateLimit(env), async (req, res, next) => {
     try {
+      await assertFeatureEnabled(
+        prisma,
+        env,
+        'solo.create.enabled',
+        'New solo sessions are temporarily paused by administrators.',
+      );
       const body = createSessionSchema.parse(req.body);
       const result = await createSoloSession(prisma, runtime, body, env.gameTokenTtlDays);
+      if ((prisma as unknown as { dailyVisitor?: unknown }).dailyVisitor) {
+        void recordVisitorPing(prisma, env, {
+          deviceId: body.deviceId ?? req.header('x-device-id') ?? undefined,
+          ip: req.ip,
+        }).catch(() => undefined);
+      }
       res.status(201).json(result);
     } catch (err) {
       next(err);

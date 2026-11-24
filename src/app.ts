@@ -11,8 +11,13 @@ import type { CreatorVerifier } from './middleware/creator-auth';
 import { createCatalogRouter } from './catalog/routes';
 import { createPlaysetsRouter } from './playsets/routes';
 import { createCreatorPlaysetsRouter } from './playsets/creator-routes';
+import { createCreatorMediaRouter, createCreatorProfileRouter } from './playsets/me-routes';
 import { createGamesRouter } from './games/routes';
 import { createRoomsRouter } from './rooms/routes';
+import { createWebhooksRouter } from './payments/routes';
+import { createTelemetryRouter } from './telemetry/routes';
+import { createAdminRouter } from './admin/routes';
+import { getPublicSettings } from './admin/flags';
 import type { RoomRuntime } from './rooms/runtime';
 import type { GameRuntime } from './games/runtime';
 import { buildInfo } from './build-info';
@@ -98,18 +103,20 @@ export function createApp({ env, prisma, runtime, roomRuntime, verifyCreator }: 
         }
         callback(ApiError.forbidden('Origin not allowed.'));
       },
-      methods: ['GET', 'POST', 'PUT', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Device-Id'],
       maxAge: 600,
     }),
   );
 
-  // The global limiter runs before any body parser. The creator router (mounted
-  // before the global 32 KiB parser) brings its own 128 KiB parser, so unrelated
-  // routes keep the 32 KiB cap while creator payloads may carry up to 200 items.
-  // The creator parser sets `req._body`, so the global parser never re-reads it.
+  // The global limiter runs before any body parser. Routes with larger or custom
+  // parsers (/me/media 2MB raw, /me/playsets 128 KiB, /webhooks form-urlencoded,
+  // /admin 64 KiB) are mounted before the global 32 KiB JSON parser.
   app.use(globalRateLimit(env));
+  app.use('/api/v1/me/media', createCreatorMediaRouter({ prisma, env, verifyCreator }));
   app.use('/api/v1/me/playsets', createCreatorPlaysetsRouter({ prisma, env, verifyCreator }));
+  app.use('/api/v1/webhooks', createWebhooksRouter({ prisma, env }));
+  app.use('/api/v1/admin', createAdminRouter({ prisma, env, runtime, roomRuntime, verifyCreator }));
   app.use(express.json({ limit: '32kb' }));
 
   app.get('/api/v1/health', (_req, res) => {
@@ -132,8 +139,19 @@ export function createApp({ env, prisma, runtime, roomRuntime, verifyCreator }: 
     res.json(buildInfo(env.nodeEnv));
   });
 
+  app.get('/api/v1/settings/public', async (_req, res, next) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await getPublicSettings(prisma, env));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.use('/api/v1/me', createCreatorProfileRouter({ prisma, env, verifyCreator }));
+  app.use('/api/v1/telemetry', createTelemetryRouter({ prisma, env }));
   app.use('/api/v1/categories', createCatalogRouter({ prisma, env }));
-  app.use('/api/v1/playsets', createPlaysetsRouter(prisma));
+  app.use('/api/v1/playsets', createPlaysetsRouter(prisma, env));
   app.use('/api/v1/rooms', createRoomsRouter({ prisma, env, roomRuntime }));
   app.use('/api/v1', createGamesRouter({ prisma, runtime, env }));
 

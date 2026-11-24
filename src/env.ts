@@ -36,6 +36,14 @@ const EnvSchema = z.object({
   SUPABASE_SECRET_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   SUPABASE_SERVICE_ROLE_KEY: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   CATALOG_IMAGES_BUCKET: z.preprocess(emptyToUndefined, z.string().min(1).default('catalog-images')),
+  PLAYSET_IMAGES_BUCKET: z.preprocess(emptyToUndefined, z.string().min(1).default('playset-images')),
+  PRIVACY_SALT: z.preprocess(emptyToUndefined, z.string().min(1).default('higher-or-lower-privacy-salt-v1')),
+  XENDIT_SECRET_KEY: z.preprocess(emptyToUndefined, z.string().optional()),
+  XENDIT_WEBHOOK_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
+  KOFI_VERIFICATION_TOKEN: z.preprocess(emptyToUndefined, z.string().optional()),
+  KOFI_PAGE_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+  PRO_PRICE_PHP: z.coerce.number().int().min(1).max(100_000).default(199),
+  PRO_PRICE_USD: z.coerce.number().int().min(1).max(10_000).default(4),
   // Trusted proxy hops in front of the app (Render = 1). 0 disables trust proxy,
   // which is correct for local development.
   TRUST_PROXY: z.coerce.number().int().min(0).max(5).default(0),
@@ -75,6 +83,16 @@ export type Env = {
     secretKey?: string;
   };
   catalogImagesBucket?: string;
+  playsetImagesBucket?: string;
+  privacySalt?: string;
+  payments?: {
+    xenditSecretKey?: string;
+    xenditWebhookToken?: string;
+    kofiVerificationToken?: string;
+    kofiPageUrl?: string;
+    proPricePhp: number;
+    proPriceUsd: number;
+  };
   trustProxy: number;
   tmdbApiKey?: string;
   monthlyListenersSnapshotPath?: string;
@@ -131,6 +149,16 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
       secretKey: e.SUPABASE_SECRET_KEY || e.SUPABASE_SERVICE_ROLE_KEY || undefined,
     },
     catalogImagesBucket: e.CATALOG_IMAGES_BUCKET,
+    playsetImagesBucket: e.PLAYSET_IMAGES_BUCKET,
+    privacySalt: e.PRIVACY_SALT,
+    payments: {
+      xenditSecretKey: e.XENDIT_SECRET_KEY,
+      xenditWebhookToken: e.XENDIT_WEBHOOK_TOKEN,
+      kofiVerificationToken: e.KOFI_VERIFICATION_TOKEN,
+      kofiPageUrl: e.KOFI_PAGE_URL,
+      proPricePhp: e.PRO_PRICE_PHP,
+      proPriceUsd: e.PRO_PRICE_USD,
+    },
     trustProxy: e.TRUST_PROXY,
     tmdbApiKey: e.TMDB_API_KEY || undefined,
     monthlyListenersSnapshotPath: e.MONTHLY_LISTENERS_SNAPSHOT_PATH,
