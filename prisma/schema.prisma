@@ -464,3 +464,18 @@ model AppSetting {
 
   @@map("app_settings")
 }
+
+model CreatorNotification {
+  id        String    @id @default(uuid())
+  userId    String
+  type      String
+  playsetId String?
+  title     String
+  message   String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt])
+  @@map("creator_notifications")
+}

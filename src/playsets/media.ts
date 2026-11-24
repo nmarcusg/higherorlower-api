@@ -66,6 +66,11 @@ export function createSupabaseMediaStorage(env: Env): MediaStorageAdapter | null
   return {
     async ensureBucket() {
       if (bucketReady) return;
+      const { data: existing, error: getErr } = await client.storage.getBucket(bucket);
+      if (existing && !getErr) {
+        bucketReady = true;
+        return;
+      }
       const { error } = await client.storage.createBucket(bucket, { public: true });
       if (error && !/already exists|duplicate/i.test(error.message)) {
         throw new Error(`Could not initialize playset images bucket: ${error.message}`);

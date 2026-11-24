@@ -21,6 +21,12 @@ const updateProfileSchema = z
   })
   .strict();
 
+const readNotificationsSchema = z
+  .object({
+    ids: z.array(z.string().uuid()).max(50).optional(),
+  })
+  .strict();
+
 function creatorIdOf(res: { locals: Record<string, unknown> }): string {
   const id = res.locals.creatorId;
   if (typeof id !== 'string' || !id) {
@@ -246,6 +252,58 @@ export function createCreatorProfileRouter({
     try {
       const result = await createKofiIntent(prisma, env, creatorIdOf(res));
       res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/notifications', async (_req, res, next) => {
+    try {
+      const userId = creatorIdOf(res);
+      const [rows, unreadCount] = await Promise.all([
+        prisma.creatorNotification.findMany({
+          where: { userId },
+          orderBy: { createdAt: 'desc' },
+          take: 30,
+        }),
+        prisma.creatorNotification.count({
+          where: { userId, readAt: null },
+        }),
+      ]);
+      res.json({
+        unreadCount,
+        notifications: rows.map((row) => ({
+          id: row.id,
+          type: row.type,
+          playsetId: row.playsetId,
+          title: row.title,
+          message: row.message,
+          readAt: row.readAt ? row.readAt.toISOString() : null,
+          createdAt: row.createdAt.toISOString(),
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/notifications/read', async (req, res, next) => {
+    try {
+      const userId = creatorIdOf(res);
+      const body = readNotificationsSchema.parse(req.body ?? {});
+      const ids = body.ids;
+      await prisma.creatorNotification.updateMany({
+        where: {
+          userId,
+          readAt: null,
+          ...(ids && ids.length > 0 ? { id: { in: ids } } : {}),
+        },
+        data: { readAt: new Date() },
+      });
+      const unreadCount = await prisma.creatorNotification.count({
+        where: { userId, readAt: null },
+      });
+      res.json({ unreadCount });
     } catch (err) {
       next(err);
     }

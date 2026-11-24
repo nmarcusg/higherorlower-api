@@ -48,8 +48,12 @@ describe('public playset search and filtering', () => {
         where: {
           status: 'PUBLISHED',
           visibility: 'PUBLIC',
-          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
-          id: { startsWith: 'system-' },
+          AND: [
+            {
+              id: { startsWith: 'system-' },
+              moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+            },
+          ],
         },
       }),
     );
@@ -60,12 +64,18 @@ describe('public playset search and filtering', () => {
         where: {
           status: 'PUBLISHED',
           visibility: 'PUBLIC',
-          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
-          NOT: { id: { startsWith: 'system-' } },
-          OR: [
-            { title: { contains: 'movie', mode: 'insensitive' } },
-            { description: { contains: 'movie', mode: 'insensitive' } },
-            { metricName: { contains: 'movie', mode: 'insensitive' } },
+          AND: [
+            {
+              NOT: { id: { startsWith: 'system-' } },
+              moderationState: 'APPROVED',
+            },
+            {
+              OR: [
+                { title: { contains: 'movie', mode: 'insensitive' } },
+                { description: { contains: 'movie', mode: 'insensitive' } },
+                { metricName: { contains: 'movie', mode: 'insensitive' } },
+              ],
+            },
           ],
         },
       }),
@@ -77,7 +87,20 @@ describe('public playset search and filtering', () => {
         where: {
           status: 'PUBLISHED',
           visibility: 'PUBLIC',
-          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+          AND: [
+            {
+              OR: [
+                {
+                  id: { startsWith: 'system-' },
+                  moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+                },
+                {
+                  NOT: { id: { startsWith: 'system-' } },
+                  moderationState: 'APPROVED',
+                },
+              ],
+            },
+          ],
         },
         skip: 10,
         take: 24,

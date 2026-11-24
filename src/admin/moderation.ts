@@ -237,7 +237,7 @@ export async function moderatePlayset(
   }
   const existing = await prisma.playset.findUnique({
     where: { id: input.playsetId },
-    select: { id: true, moderationState: true, status: true },
+    select: { id: true, creatorId: true, visibility: true, moderationState: true, status: true },
   });
   if (!existing) throw ApiError.notFound('Playset not found.');
 
@@ -301,6 +301,52 @@ export async function moderatePlayset(
         ...(isSystem ? { isSystem: true, allowStaleOverride: input.allowStaleOverride } : {}),
       },
     });
+
+    if (!isSystem && existing.creatorId) {
+      const notifDelegate = (tx as unknown as {
+        creatorNotification?: PrismaClient['creatorNotification'];
+      }).creatorNotification;
+      if (notifDelegate) {
+        const notificationByAction: Record<
+          ModerationAction,
+          { type: string; title: string; message: string }
+        > = {
+          APPROVE: {
+            type: 'PLAYSET_APPROVED',
+            title: 'Playset approved',
+            message:
+              next.visibility === 'PUBLIC'
+                ? `"${next.title}" was approved and is now live in Community.`
+                : `"${next.title}" was approved by moderation.`,
+          },
+          RESTORE: {
+            type: 'PLAYSET_RESTORED',
+            title: 'Playset restored',
+            message: `"${next.title}" was restored by moderation${input.reason ? `: ${input.reason}` : '.'}`,
+          },
+          HIDE: {
+            type: 'PLAYSET_HIDDEN',
+            title: 'Playset hidden from Community',
+            message: `"${next.title}" was hidden from Community${input.reason ? `: ${input.reason}` : '.'}`,
+          },
+          REMOVE: {
+            type: 'PLAYSET_REMOVED',
+            title: 'Playset removed by moderation',
+            message: `"${next.title}" was removed by moderation${input.reason ? `: ${input.reason}` : '.'}`,
+          },
+        };
+        const notif = notificationByAction[input.action];
+        await notifDelegate.create({
+          data: {
+            userId: existing.creatorId,
+            type: notif.type,
+            playsetId: input.playsetId,
+            title: notif.title,
+            message: notif.message,
+          },
+        });
+      }
+    }
 
     return next;
   });

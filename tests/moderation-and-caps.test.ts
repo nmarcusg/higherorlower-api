@@ -92,7 +92,22 @@ describe('moderation auto-flags, visitor reports & visibility gates', () => {
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+          status: 'PUBLISHED',
+          visibility: 'PUBLIC',
+          AND: [
+            {
+              OR: [
+                {
+                  id: { startsWith: 'system-' },
+                  moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+                },
+                {
+                  NOT: { id: { startsWith: 'system-' } },
+                  moderationState: 'APPROVED',
+                },
+              ],
+            },
+          ],
         }),
       }),
     );

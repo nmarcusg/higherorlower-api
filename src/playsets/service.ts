@@ -95,28 +95,50 @@ function toSummary(row: PlaysetRow): PlaysetSummary {
   };
 }
 
-/** Public, published playsets only (private, unlisted, hidden, and removed are excluded). */
+/** Public, approved playsets (and official non-hidden system sets) only. */
 export async function listPublishedPlaysets(
   prisma: PrismaClient,
   query: ListPlaysetsQuery,
 ): Promise<PlaysetPage> {
+  const andClauses: Prisma.PlaysetWhereInput[] = [];
+  if (query.kind === 'system') {
+    andClauses.push({
+      id: { startsWith: 'system-' },
+      moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+    });
+  } else if (query.kind === 'custom') {
+    andClauses.push({
+      NOT: { id: { startsWith: 'system-' } },
+      moderationState: 'APPROVED',
+    });
+  } else {
+    andClauses.push({
+      OR: [
+        {
+          id: { startsWith: 'system-' },
+          moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+        },
+        {
+          NOT: { id: { startsWith: 'system-' } },
+          moderationState: 'APPROVED',
+        },
+      ],
+    });
+  }
+  if (query.q) {
+    andClauses.push({
+      OR: [
+        { title: { contains: query.q, mode: 'insensitive' } },
+        { description: { contains: query.q, mode: 'insensitive' } },
+        { metricName: { contains: query.q, mode: 'insensitive' } },
+      ],
+    });
+  }
   const where: Prisma.PlaysetWhereInput = {
     status: 'PUBLISHED',
     visibility: 'PUBLIC',
-    moderationState: { notIn: ['HIDDEN', 'REMOVED'] },
+    AND: andClauses,
   };
-  if (query.kind === 'system') {
-    where.id = { startsWith: 'system-' };
-  } else if (query.kind === 'custom') {
-    where.NOT = { id: { startsWith: 'system-' } };
-  }
-  if (query.q) {
-    where.OR = [
-      { title: { contains: query.q, mode: 'insensitive' } },
-      { description: { contains: query.q, mode: 'insensitive' } },
-      { metricName: { contains: query.q, mode: 'insensitive' } },
-    ];
-  }
   const [rows, total] = await prisma.$transaction([
     prisma.playset.findMany({
       where,

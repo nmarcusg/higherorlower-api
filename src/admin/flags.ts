@@ -37,7 +37,9 @@ export interface PlatformSettings {
 
 export interface PublicSettingsView {
   maintenanceBanner: string;
-  features: PlatformSettings['features'];
+  features: PlatformSettings['features'] & {
+    mediaStorageConfigured: boolean;
+  };
   payments: {
     xenditEnabled: boolean;
     kofiEnabled: boolean;
@@ -177,7 +179,10 @@ export async function getPublicSettings(
   const full = await getSettings(prisma, env);
   return {
     maintenanceBanner: full.maintenanceBanner,
-    features: full.features,
+    features: {
+      ...full.features,
+      mediaStorageConfigured: Boolean(env.supabase.url && env.supabase.secretKey),
+    },
     payments: {
       xenditEnabled: full.payments.xenditEnabled,
       kofiEnabled: full.payments.kofiEnabled,

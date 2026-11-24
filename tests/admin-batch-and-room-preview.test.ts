@@ -13,6 +13,9 @@ import { listAdminPlaysets } from '../src/admin/playsets';
 import { adminForceEndRoomAction, adminKickParticipantAction } from '../src/admin/live';
 import { listCategories } from '../src/catalog/service';
 import { isPlaysetFresh } from '../src/catalog/freshness';
+import { getPublicSettings } from '../src/admin/flags';
+import { createCreatorProfileRouter } from '../src/playsets/me-routes';
+import { listPublishedPlaysets } from '../src/playsets/service';
 import { createRoomsRouter } from '../src/rooms/routes';
 import { RoomRuntime } from '../src/rooms/runtime';
 import { previewRoomByCode, setLobbyRole, startRoomWithSeed } from '../src/rooms/service';
@@ -546,5 +549,194 @@ describe('admin force-end / kick reflection, room preview (QA-27), and lobby rol
     const backJson = (await toggledBack.json()) as { capacity: { current: number }; you: { role: string } };
     expect(backJson.capacity.current).toBe(2);
     expect(backJson.you.role).toBe('PLAYER');
+  });
+});
+
+describe('QA-31 pre-approval community listing, creator notifications & media settings flag', () => {
+  it('requires APPROVED moderationState for custom sets while keeping non-hidden system sets listed', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const count = vi.fn().mockResolvedValue(0);
+    const prisma = {
+      $transaction: vi.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
+      playset: { findMany, count },
+    } as unknown as PrismaClient;
+
+    await listPublishedPlaysets(prisma, { limit: 24, offset: 0, kind: 'custom' });
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          status: 'PUBLISHED',
+          visibility: 'PUBLIC',
+          AND: [
+            {
+              NOT: { id: { startsWith: 'system-' } },
+              moderationState: 'APPROVED',
+            },
+          ],
+        },
+      }),
+    );
+  });
+
+  it('creates creatorNotification records when moderators APPROVE, HIDE, or REMOVE a custom playset', async () => {
+    const createNotif = vi.fn().mockResolvedValue({});
+    const makePrisma = (visibility: 'PUBLIC' | 'UNLISTED', nextState: 'APPROVED' | 'HIDDEN' | 'REMOVED') =>
+      ({
+        playset: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: 'custom-set-1',
+            creatorId: 'creator-1',
+            visibility,
+            moderationState: 'UNREVIEWED',
+            status: 'PUBLISHED',
+          }),
+        },
+        $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+          fn({
+            playset: {
+              update: vi.fn().mockResolvedValue({
+                id: 'custom-set-1',
+                title: 'My Custom Set',
+                status: 'PUBLISHED',
+                visibility,
+                moderationState: nextState,
+                moderationReason: 'Reviewed by mod',
+                moderatedAt: new Date('2026-11-25T02:50:00Z'),
+              }),
+            },
+            playsetReport: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+            adminAuditLog: { create: vi.fn().mockResolvedValue({}) },
+            creatorNotification: { create: createNotif },
+          }),
+        ),
+      }) as unknown as PrismaClient;
+
+    await moderatePlayset(makePrisma('PUBLIC', 'APPROVED'), {
+      playsetId: 'custom-set-1',
+      action: 'APPROVE',
+      reason: 'Looks great',
+      actorUserId: 'mod-1',
+      actorRole: 'MODERATOR',
+    });
+    expect(createNotif).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        userId: 'creator-1',
+        type: 'PLAYSET_APPROVED',
+        playsetId: 'custom-set-1',
+        title: 'Playset approved',
+      }),
+    });
+
+    await moderatePlayset(makePrisma('PUBLIC', 'HIDDEN'), {
+      playsetId: 'custom-set-1',
+      action: 'HIDE',
+      reason: 'Unverified stats',
+      actorUserId: 'mod-1',
+      actorRole: 'MODERATOR',
+    });
+    expect(createNotif).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        type: 'PLAYSET_HIDDEN',
+        message: '"My Custom Set" was hidden from Community: Unverified stats',
+      }),
+    });
+
+    await moderatePlayset(makePrisma('PUBLIC', 'REMOVED'), {
+      playsetId: 'custom-set-1',
+      action: 'REMOVE',
+      reason: 'Policy violation',
+      actorUserId: 'mod-1',
+      actorRole: 'MODERATOR',
+    });
+    expect(createNotif).toHaveBeenLastCalledWith({
+      data: expect.objectContaining({
+        type: 'PLAYSET_REMOVED',
+        message: '"My Custom Set" was removed by moderation: Policy violation',
+      }),
+    });
+  });
+
+  it('serves GET /api/v1/me/notifications and POST /api/v1/me/notifications/read and exposes mediaStorageConfigured', async () => {
+    const publicDisabled = await getPublicSettings(
+      { appSetting: { findMany: vi.fn().mockResolvedValue([]) } } as unknown as PrismaClient,
+      env,
+    );
+    expect(publicDisabled.features.mediaStorageConfigured).toBe(false);
+
+    const publicEnabled = await getPublicSettings(
+      { appSetting: { findMany: vi.fn().mockResolvedValue([]) } } as unknown as PrismaClient,
+      { ...env, supabase: { url: 'https://example.supabase.co', secretKey: 'sb_secret_test' } },
+    );
+    expect(publicEnabled.features.mediaStorageConfigured).toBe(true);
+
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    let unread = 1;
+    const prisma = {
+      creatorNotification: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            userId: 'creator-1',
+            type: 'PLAYSET_APPROVED',
+            playsetId: 'custom-1',
+            title: 'Playset approved',
+            message: '"My Custom Set" was approved and is now live in Community.',
+            readAt: null,
+            createdAt: new Date('2026-11-25T02:50:00Z'),
+          },
+        ]),
+        count: vi.fn().mockImplementation(async () => unread),
+        updateMany: vi.fn().mockImplementation(async (args) => {
+          unread = 0;
+          return updateMany(args);
+        }),
+      },
+    } as unknown as PrismaClient;
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/v1/me',
+      createCreatorProfileRouter({
+        prisma,
+        env,
+        verifyCreator: async () => ({
+          id: 'creator-1',
+          email: 'creator@example.com',
+          authProvider: 'google',
+        }),
+      }),
+    );
+    app.use(errorHandler);
+    const server = createServer(app);
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/me`;
+
+      const listRes = await fetch(`${base}/notifications`, {
+        headers: { authorization: 'Bearer aaaa.bbbb.cccc' },
+      });
+      expect(listRes.status).toBe(200);
+      const listJson = (await listRes.json()) as {
+        unreadCount: number;
+        notifications: Array<{ id: string; title: string }>;
+      };
+      expect(listJson.unreadCount).toBe(1);
+      expect(listJson.notifications[0]?.title).toBe('Playset approved');
+
+      const readRes = await fetch(`${base}/notifications/read`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer aaaa.bbbb.cccc',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ ids: ['11111111-1111-4111-8111-111111111111'] }),
+      });
+      expect(readRes.status).toBe(200);
+      expect((await readRes.json()) as { unreadCount: number }).toEqual({ unreadCount: 0 });
+      expect(updateMany).toHaveBeenCalledTimes(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
