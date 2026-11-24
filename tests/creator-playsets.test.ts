@@ -371,7 +371,7 @@ describe.skipIf(!hasDb)('Owner-scoped creator playset API', () => {
       ],
     });
     expect(set.items[0].value).toBeCloseTo(1.234568, 6);
-    expect(set.items[0].displayValue).toBe('1.234568');
+    expect(set.items[0].displayValue).toBe('1.234568 u');
     expect(set.items[1].value).toBe(1e18);
 
     const row = await prisma.playsetItem.findUnique({ where: { id: set.items[0].id } });

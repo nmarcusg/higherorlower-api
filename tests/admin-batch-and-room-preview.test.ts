@@ -14,8 +14,17 @@ import { adminForceEndRoomAction, adminKickParticipantAction } from '../src/admi
 import { listCategories } from '../src/catalog/service';
 import { isPlaysetFresh } from '../src/catalog/freshness';
 import { getPublicSettings } from '../src/admin/flags';
+import { formatPlaysetDisplayValue } from '../src/playsets/format';
 import { createCreatorProfileRouter } from '../src/playsets/me-routes';
-import { listPublishedPlaysets } from '../src/playsets/service';
+import {
+  createCreatorPlaysetSchema,
+  updateCreatorPlaysetSchema,
+} from '../src/playsets/schemas';
+import {
+  createCreatorPlayset,
+  listPublishedPlaysets,
+  updateCreatorPlayset,
+} from '../src/playsets/service';
 import { createRoomsRouter } from '../src/rooms/routes';
 import { RoomRuntime } from '../src/rooms/runtime';
 import { previewRoomByCode, setLobbyRole, startRoomWithSeed } from '../src/rooms/service';
@@ -738,5 +747,135 @@ describe('QA-31 pre-approval community listing, creator notifications & media se
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe('QA-32 custom metric units & configurable decimal precision', () => {
+  it('formats values across Auto and explicit 0-6 decimal places with suffix, currency prefix, and attached units', () => {
+    expect(formatPlaysetDisplayValue(88, 'mm', null)).toBe('88 mm');
+    expect(formatPlaysetDisplayValue(88, 'mm', 0)).toBe('88 mm');
+    expect(formatPlaysetDisplayValue(88.5, 'mm', 2)).toBe('88.50 mm');
+    expect(formatPlaysetDisplayValue(1234.5, 'km/h', 1)).toBe('1,234.5 km/h');
+    expect(formatPlaysetDisplayValue(1.23456789, 'u', null)).toBe('1.234568 u');
+    expect(formatPlaysetDisplayValue(1234.56, '$', 2)).toBe('$1,234.56');
+    expect(formatPlaysetDisplayValue(-42.5, '₱', 2)).toBe('-₱42.50');
+    expect(formatPlaysetDisplayValue(98.4, '%', 1)).toBe('98.4%');
+    expect(formatPlaysetDisplayValue(8.75, '/10', 2)).toBe('8.75/10');
+    expect(formatPlaysetDisplayValue(22.5, '°C', null)).toBe('22.5°C');
+    expect(formatPlaysetDisplayValue(1e18, 'USD', 0)).toBe('1,000,000,000,000,000,000 USD');
+  });
+
+  it('validates decimalPlaces bounds (null or integer 0..6) in creator schemas', () => {
+    const base = {
+      title: 'Tank Calibers',
+      description: 'WWII gun calibers',
+      metricName: 'Caliber',
+      metricUnit: 'mm',
+      items: [],
+    };
+    expect(createCreatorPlaysetSchema.safeParse({ ...base, decimalPlaces: null }).success).toBe(true);
+    expect(createCreatorPlaysetSchema.safeParse({ ...base, decimalPlaces: 0 }).success).toBe(true);
+    expect(createCreatorPlaysetSchema.safeParse({ ...base, decimalPlaces: 6 }).success).toBe(true);
+    expect(createCreatorPlaysetSchema.safeParse({ ...base, decimalPlaces: -1 }).success).toBe(false);
+    expect(createCreatorPlaysetSchema.safeParse({ ...base, decimalPlaces: 7 }).success).toBe(false);
+    expect(createCreatorPlaysetSchema.safeParse({ ...base, decimalPlaces: 1.5 }).success).toBe(false);
+    expect(
+      updateCreatorPlaysetSchema.safeParse({ ...base, expectedRevision: 1, decimalPlaces: 2 }).success,
+    ).toBe(true);
+  });
+
+  it('persists decimalPlaces and formats item displayValue using metricUnit and decimalPlaces on create and update', async () => {
+    const createdRows: Array<Record<string, unknown>> = [];
+    let currentDecimalPlaces: number | null = 1;
+    let currentMetricUnit = 'mm';
+    const prisma = {
+      creatorProfile: { findUnique: vi.fn().mockResolvedValue(null) },
+      creatorDevice: { findMany: vi.fn().mockResolvedValue([]) },
+      playset: {
+        count: vi.fn().mockResolvedValue(0),
+        create: vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+          createdRows.push(data);
+          return data;
+        }),
+        findFirst: vi.fn().mockImplementation(async () => ({
+          id: 'custom-unit-1',
+          creatorId: 'creator-1',
+          title: 'Tank Calibers',
+          description: 'WWII guns',
+          metricName: 'Caliber',
+          metricUnit: currentMetricUnit,
+          decimalPlaces: currentDecimalPlaces,
+          visibility: 'PRIVATE',
+          status: 'DRAFT',
+          revision: 1,
+          moderationState: 'UNREVIEWED',
+          moderationReason: null,
+          publishedAt: null,
+          updatedAt: new Date('2026-11-25T03:00:00Z'),
+          items: [
+            {
+              id: 'item-1',
+              name: 'Tiger I',
+              value: '88',
+              displayValue: formatPlaysetDisplayValue(88, currentMetricUnit, currentDecimalPlaces),
+              imageUrl: null,
+              mediaId: null,
+              attribution: null,
+              sourceLabel: 'Spec',
+              sourceYear: null,
+              sortOrder: 0,
+            },
+          ],
+        })),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn({
+          playset: {
+            updateMany: vi.fn().mockImplementation(async ({ data }: { data: { metricUnit: string; decimalPlaces: number | null } }) => {
+              currentMetricUnit = data.metricUnit;
+              currentDecimalPlaces = data.decimalPlaces;
+              return { count: 1 };
+            }),
+          },
+          playsetItem: {
+            deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
+            createMany: vi.fn().mockImplementation(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+              createdRows.push(...data);
+              return { count: data.length };
+            }),
+          },
+        }),
+      ),
+    } as unknown as PrismaClient;
+
+    await createCreatorPlayset(prisma, 'creator-1', {
+      title: 'Tank Calibers',
+      description: 'WWII guns',
+      metricName: 'Caliber',
+      metricUnit: 'mm',
+      decimalPlaces: 1,
+      items: [{ name: 'Tiger I', value: 88, sourceLabel: 'Spec' }],
+    });
+
+    expect(createdRows[0]).toMatchObject({
+      metricUnit: 'mm',
+      decimalPlaces: 1,
+      items: {
+        create: [expect.objectContaining({ displayValue: '88.0 mm' })],
+      },
+    });
+
+    const updated = await updateCreatorPlayset(prisma, 'creator-1', 'custom-unit-1', {
+      title: 'Tank Calibers',
+      description: 'WWII guns',
+      metricName: 'Caliber',
+      metricUnit: 'cm',
+      decimalPlaces: 2,
+      expectedRevision: 1,
+      items: [{ id: 'item-1', name: 'Tiger I', value: 8.8, sourceLabel: 'Spec' }],
+    });
+    expect(updated.metricUnit).toBe('cm');
+    expect(updated.decimalPlaces).toBe(2);
+    expect(createdRows[1]).toMatchObject({ displayValue: '8.80 cm' });
   });
 });

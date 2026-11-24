@@ -88,7 +88,8 @@ const creatorPlaysetFields = {
   title: z.string().min(CREATOR_TITLE_MIN).max(CREATOR_TITLE_MAX),
   description: z.string().max(CREATOR_DESCRIPTION_MAX),
   metricName: z.string().min(1).max(CREATOR_METRIC_NAME_MAX),
-  metricUnit: z.string().min(1).max(CREATOR_METRIC_UNIT_MAX),
+  metricUnit: z.string().trim().min(1).max(CREATOR_METRIC_UNIT_MAX),
+  decimalPlaces: z.number().int().min(0).max(6).nullable().optional(),
   visibility: creatorVisibility.optional(),
 };
 

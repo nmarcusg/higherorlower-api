@@ -12,6 +12,7 @@ import {
 import type { Env } from '../env';
 import type { EngineItem } from '../games/engine';
 import { ApiError } from '../middleware/error-handler';
+import { formatPlaysetDisplayValue } from './format';
 import { playsetMediaPublicPrefix } from './media';
 import { computeAutoFlags } from './moderation';
 import {
@@ -28,6 +29,7 @@ export interface PlaysetSummary {
   description: string;
   metricName: string;
   metricUnit: string;
+  decimalPlaces?: number | null;
   itemCount: number;
   revision: number;
   updatedAt?: string;
@@ -67,6 +69,7 @@ export interface SessionContent {
   description: string;
   metricName: string;
   metricUnit: string;
+  decimalPlaces?: number | null;
   revision: number;
   items: EngineItem[];
 }
@@ -77,6 +80,7 @@ type PlaysetRow = {
   description: string;
   metricName: string;
   metricUnit: string;
+  decimalPlaces?: number | null;
   revision: number;
   updatedAt?: Date;
   _count?: { items: number };
@@ -89,6 +93,7 @@ function toSummary(row: PlaysetRow): PlaysetSummary {
     description: row.description,
     metricName: row.metricName,
     metricUnit: row.metricUnit,
+    decimalPlaces: row.decimalPlaces ?? null,
     revision: row.revision,
     itemCount: row._count?.items ?? 0,
     ...(row.updatedAt ? { updatedAt: row.updatedAt.toISOString() } : {}),
@@ -250,6 +255,7 @@ export async function loadSessionContent(
       description: row.description,
       metricName: row.metricName,
       metricUnit: row.metricUnit,
+      decimalPlaces: row.decimalPlaces ?? null,
       revision: row.revision,
       items: row.items.map((item) => ({
         id: item.id,
@@ -344,6 +350,7 @@ interface CreatorPlaysetRow {
   description: string;
   metricName: string;
   metricUnit: string;
+  decimalPlaces?: number | null;
   visibility: PlaysetVisibility;
   status: PlaysetStatus;
   revision: number;
@@ -375,6 +382,7 @@ export interface CreatorPlaysetSummary {
   description: string;
   metricName: string;
   metricUnit: string;
+  decimalPlaces: number | null;
   visibility: PlaysetVisibility;
   status: PlaysetStatus;
   moderationState: ModerationState;
@@ -403,6 +411,7 @@ function toCreatorSummary(row: CreatorPlaysetRow): CreatorPlaysetSummary {
     description: row.description,
     metricName: row.metricName,
     metricUnit: row.metricUnit,
+    decimalPlaces: row.decimalPlaces ?? null,
     visibility: row.visibility,
     status: row.status,
     moderationState: row.moderationState ?? 'UNREVIEWED',
@@ -504,6 +513,7 @@ async function resolveStoredItems(
   env: Env | undefined,
   creatorId: string,
   rawItems: RawCreatorItem[],
+  formatting: { metricUnit: string; decimalPlaces: number | null },
   existingMap?: Map<string, { imageUrl: string | null; mediaId: string | null; attribution: string | null }>,
 ): Promise<StoredItem[]> {
   const mediaIds = [
@@ -565,11 +575,14 @@ async function resolveStoredItems(
       mediaId = isRetainedLegacy ? fallbackMediaId : null;
     }
 
+    const explicitDisplay = item.displayValue?.trim();
     return {
       id: item.id,
       name: item.name,
       value,
-      displayValue: item.displayValue ?? value.toFixed(VALUE_SCALE),
+      displayValue: explicitDisplay
+        ? explicitDisplay
+        : formatPlaysetDisplayValue(value, formatting.metricUnit, formatting.decimalPlaces),
       imageUrl,
       mediaId,
       attribution,
@@ -685,7 +698,11 @@ export async function createCreatorPlayset(
   }
 
   const id = randomUUID();
-  const items = await resolveStoredItems(prisma, env, creatorId, input.items);
+  const decimalPlaces = input.decimalPlaces ?? null;
+  const items = await resolveStoredItems(prisma, env, creatorId, input.items, {
+    metricUnit: input.metricUnit,
+    decimalPlaces,
+  });
   const autoFlags = computeAutoFlags({
     title: input.title,
     description: input.description,
@@ -700,6 +717,7 @@ export async function createCreatorPlayset(
       description: input.description,
       metricName: input.metricName,
       metricUnit: input.metricUnit,
+      decimalPlaces,
       visibility: input.visibility ?? 'PRIVATE',
       status: 'DRAFT',
       revision: 1,
@@ -783,7 +801,16 @@ export async function updateCreatorPlayset(
     }
   }
 
-  const items = await resolveStoredItems(prisma, env, creatorId, input.items, existingMap);
+  const nextDecimalPlaces =
+    input.decimalPlaces !== undefined ? input.decimalPlaces : (existing.decimalPlaces ?? null);
+  const items = await resolveStoredItems(
+    prisma,
+    env,
+    creatorId,
+    input.items,
+    { metricUnit: input.metricUnit, decimalPlaces: nextDecimalPlaces },
+    existingMap,
+  );
   const autoFlags = computeAutoFlags({
     title: input.title,
     description: input.description,
@@ -800,6 +827,7 @@ export async function updateCreatorPlayset(
         description: input.description,
         metricName: input.metricName,
         metricUnit: input.metricUnit,
+        decimalPlaces: nextDecimalPlaces,
         visibility: input.visibility,
         status: 'DRAFT',
         moderationState: nextModerationState,
