@@ -85,7 +85,19 @@ export async function listPublishedPlaysets(
   prisma: PrismaClient,
   query: ListPlaysetsQuery,
 ): Promise<PlaysetPage> {
-  const where = { status: 'PUBLISHED' as const, visibility: 'PUBLIC' as const };
+  const where: Prisma.PlaysetWhereInput = { status: 'PUBLISHED', visibility: 'PUBLIC' };
+  if (query.kind === 'system') {
+    where.id = { startsWith: 'system-' };
+  } else if (query.kind === 'custom') {
+    where.NOT = { id: { startsWith: 'system-' } };
+  }
+  if (query.q) {
+    where.OR = [
+      { title: { contains: query.q, mode: 'insensitive' } },
+      { description: { contains: query.q, mode: 'insensitive' } },
+      { metricName: { contains: query.q, mode: 'insensitive' } },
+    ];
+  }
   const [rows, total] = await prisma.$transaction([
     prisma.playset.findMany({
       where,

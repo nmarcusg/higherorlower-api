@@ -152,6 +152,17 @@ than the window and their results. It never deletes playsets, catalog rows, acti
 sessions or lobby rows. Run it from an environment with `DATABASE_URL`; use a
 disposable/staging database first to confirm counts.
 
+### Automated GitHub Actions schedule
+
+[`.github/workflows/catalog-maintenance.yml`](../.github/workflows/catalog-maintenance.yml)
+runs daily at `02:15 Asia/Manila` (`18:15 UTC`) via `scripts/catalog-maintenance.mjs --from-env`
+(plus `npm run catalog:compress-images` after refreshes and `cleanup-records.mjs --days 30 --apply`
+on Mondays). Configure these repository Actions secrets:
+
+- Required: `DATABASE_URL`, `DIRECT_URL`
+- Optional lossless image compression: `SUPABASE_URL`, `SUPABASE_SECRET_KEY`
+- Optional provider refreshes (missing keys are logged and skipped): `TMDB_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `YOUTUBE_API_KEY`, `METRIKA_API_TOKEN`
+
 ## 8. Limits
 
 | Limit | Value |

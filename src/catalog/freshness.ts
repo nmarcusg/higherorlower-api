@@ -2,7 +2,11 @@ import type { Prisma } from '@prisma/client';
 import { CATEGORY_DEFINITIONS, type CategoryDefinition } from './definitions';
 
 export const METRIC_MAX_AGE_MS = 14 * 86_400_000;
-const FRESHNESS_CATEGORY_IDS = new Set(['twitch-followers', 'music-monthly-listeners']);
+export const MONTHLY_METRIC_MAX_AGE_MS = 35 * 86_400_000;
+const FRESHNESS_MAX_AGE_BY_ID: Record<string, number> = {
+  'twitch-followers': METRIC_MAX_AGE_MS,
+  'music-monthly-listeners': MONTHLY_METRIC_MAX_AGE_MS,
+};
 
 /** The timestamp is the oldest source collection time in the import. */
 export function isCategoryFresh(
@@ -10,13 +14,16 @@ export function isCategoryFresh(
   collectedAt: Date | null | undefined,
   now: number,
 ): boolean {
-  if (!FRESHNESS_CATEGORY_IDS.has(definition.id)) return true;
+  if (!Object.hasOwn(FRESHNESS_MAX_AGE_BY_ID, definition.id)) return true;
+  const maxAgeMs = FRESHNESS_MAX_AGE_BY_ID[definition.id];
   const time = collectedAt?.getTime();
-  return time !== undefined && Number.isFinite(time) && time <= now && now - time <= METRIC_MAX_AGE_MS;
+  return time !== undefined && Number.isFinite(time) && time <= now && now - time <= maxAgeMs;
 }
 
 export function freshnessDefinitionForPlayset(playsetId: string): CategoryDefinition | undefined {
-  return CATEGORY_DEFINITIONS.find((definition) => FRESHNESS_CATEGORY_IDS.has(definition.id) && definition.playsetId === playsetId);
+  return CATEGORY_DEFINITIONS.find(
+    (definition) => Object.hasOwn(FRESHNESS_MAX_AGE_BY_ID, definition.id) && definition.playsetId === playsetId,
+  );
 }
 
 /** Caller holds the playset row lock, serializing the check with imports. */

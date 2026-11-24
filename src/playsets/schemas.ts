@@ -3,10 +3,15 @@ import { z } from 'zod';
 export const PLAYSET_DEFAULT_PAGE_SIZE = 20;
 export const PLAYSET_MAX_PAGE_SIZE = 50;
 
-/** Pagination for `GET /playsets`; unknown query keys are stripped. */
+const emptyQueryToUndefined = (value: unknown): unknown =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
+/** Pagination and optional filtering for `GET /playsets`; unknown query keys are stripped. */
 export const listPlaysetsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(PLAYSET_MAX_PAGE_SIZE).default(PLAYSET_DEFAULT_PAGE_SIZE),
   offset: z.coerce.number().int().min(0).default(0),
+  q: z.preprocess(emptyQueryToUndefined, z.string().trim().min(1).max(100).optional()),
+  kind: z.enum(['all', 'system', 'custom']).default('all'),
 });
 
 /** Readable, URL-safe playset identifiers (system slugs and uuids both fit). */

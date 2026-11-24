@@ -314,9 +314,11 @@ paths:
       description: >-
         Leaving revokes this participant's credential. During pregame, a host leaving
         preserves a multi-player lobby and immediately elects a connected player;
-        a sole-player lobby dissolves. During active play host leave cancels the match.
-        In a finished room, leaving revokes only this session credential, preserves
-        the saved result, and excludes that participant from a later rematch.
+        a sole-player lobby dissolves. During active play, a host leaving transfers
+        ownership to another active player if one remains, or cancels the room
+        when no active players remain. In a finished room, leaving revokes only
+        this session credential, preserves the saved result, and excludes that
+        participant from a later rematch.
       security:
         - gameToken: []
       parameters:
@@ -413,6 +415,81 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
 
+  /rooms/{id}/leave-match:
+    post:
+      tags: [Rooms]
+      summary: Forfeit the active match while remaining in the room.
+      description: >-
+        Marks the caller as forfeited (`MATCH_LEFT`) for the running match while
+        preserving their room credential, spectator view, and host ownership if
+        they are the host.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      responses:
+        '200':
+          description: Forfeit recorded; participant remains in the room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomLeaveMatchResult'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /rooms/{id}/transfer-host:
+    post:
+      tags: [Rooms]
+      summary: Host manually transfers host privileges in the lobby.
+      description: >-
+        Transfers host ownership to another active non-spectator player while
+        the room is in LOBBY. The former host remains in the lobby as a player.
+      security:
+        - gameToken: []
+      parameters:
+        - $ref: '#/components/parameters/RoomId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferHostRequest'
+      responses:
+        '200':
+          description: Updated room state reflecting the new host.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoomState'
+        '400':
+          description: ALREADY_HOST or CANNOT_TRANSFER_TO_SPECTATOR.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          description: ROOM_NOT_IN_LOBBY.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
   /rooms/{id}/end:
     post:
       tags: [Rooms]
@@ -456,6 +533,20 @@ paths:
             type: integer
             minimum: 0
             default: 0
+        - name: q
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+          description: Case-insensitive search across title, description, and metric name.
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [all, system, custom]
+            default: all
+          description: Filter by built-in system sets vs. community custom playsets.
       responses:
         '200':
           description: A page of playset summaries.
@@ -1205,6 +1296,8 @@ components:
           type: string
         playsetId:
           type: string
+        playsetTitle:
+          type: [string, 'null']
         hostActorId:
           type: string
         you:
@@ -1312,6 +1405,15 @@ components:
           type: string
           format: uuid
 
+    TransferHostRequest:
+      type: object
+      additionalProperties: false
+      required: [actorId]
+      properties:
+        actorId:
+          type: string
+          format: uuid
+
     RoomCredentialResponse:
       type: object
       required: [sessionId, roomCode, gameToken, state]
@@ -1378,6 +1480,24 @@ components:
           const: LEFT
         roomStatus:
           $ref: '#/components/schemas/RoomStatus'
+
+    RoomLeaveMatchResult:
+      type: object
+      required: [sessionId, status, roomStatus, actorId, isHost, hostActorId]
+      properties:
+        sessionId:
+          type: string
+        status:
+          type: string
+          const: LEFT_MATCH
+        roomStatus:
+          $ref: '#/components/schemas/RoomStatus'
+        actorId:
+          type: string
+        isHost:
+          type: boolean
+        hostActorId:
+          type: string
 
     GameMode:
       type: string

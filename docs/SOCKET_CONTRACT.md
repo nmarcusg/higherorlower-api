@@ -215,6 +215,24 @@ Sent when the terminal room is removed, immediately before the socket is
 disconnected. Finished postmatch retention is separate from the 30-second
 answer receipt retry window.
 
+### `room:host:transferred`
+
+```json
+{
+  "sessionId": "...",
+  "previousHostActorId": "...",
+  "hostActorId": "...",
+  "hostNickname": "Guest",
+  "serverNow": 1760000000000
+}
+```
+
+Emitted to attached room/lobby players and spectators whenever host ownership
+changes—either via manual lobby transfer (`POST /api/v1/rooms/{id}/transfer-host`),
+lobby host departure/disconnect recovery, mid-match host leave (`POST /api/v1/rooms/{id}/leave`),
+or post-match absent-host recovery. Updated `room:state` (`playsetTitle`, `hostActorId`,
+`you.isHost`, `players[].isHost`) accompanies lobby transfers.
+
 ### `room:error`
 
 ```json
@@ -229,8 +247,11 @@ Known codes include `UNAUTHORIZED`, `FORBIDDEN`, `NOT_ATTACHED`,
 
 Set `matchDurationMinutes` when creating a Score Race room, or `roundCount`
 and `answerTimeSeconds` for a shared-round room. Omitted options use the
-defaults below. The server returns the effective settings to lobby members;
-there is no settings-edit endpoint, and a rematch inherits its room settings.
+defaults below. The server returns the effective settings and `playsetTitle` to
+lobby members; the host can edit rules in the lobby via
+`PATCH /api/v1/rooms/{id}/settings` (or forfeit an active match without
+transferring host ownership via `POST /api/v1/rooms/{id}/leave-match`), and a
+rematch inherits its room settings.
 
 | Mode | Rules version | Transport behavior |
 | --- | --- | --- |

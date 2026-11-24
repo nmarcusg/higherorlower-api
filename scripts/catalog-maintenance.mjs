@@ -67,9 +67,10 @@ function hasFlag(args, name) {
 
 function help() {
   process.stdout.write([
-    'Usage: node scripts/catalog-maintenance.mjs [--daily-only|--weekly-only|--monthly-only] [--plan-only] [--dry-run] [--date YYYY-MM-DD] [--provider-env PATH]',
+    'Usage: node scripts/catalog-maintenance.mjs [--daily-only|--weekly-only|--monthly-only] [--plan-only] [--dry-run] [--from-env] [--date YYYY-MM-DD] [--provider-env PATH]',
     '  --plan-only   Show the chosen categories without database/provider access.',
     '  --dry-run     Run provider requests and importer validation without database writes.',
+    '  --from-env    Read DATABASE_URL and provider credentials directly from process.env (for CI).',
     '  --date        Plan-only calendar override for checking daily/weekly scheduling.',
     '  --provider-env Optional private file outside this repository; provider keys only.',
     '',
@@ -94,7 +95,11 @@ function outsideRepository(filePath) {
   return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
 }
 
-function loadConfiguration(args) {
+function loadConfiguration(args, fromEnv) {
+  if (fromEnv) {
+    if (!process.env.DATABASE_URL?.trim()) fail('DATABASE_URL is required when using --from-env.');
+    return;
+  }
   if (!existsSync(CLOUD_ENV_FILE)) fail('Repository .env.cloud file is missing.');
   for (const key of PROVIDER_ENV_KEYS) delete process.env[key];
   const cloudEnv = parseEnvFile(CLOUD_ENV_FILE, '.env.cloud', true);
@@ -246,7 +251,7 @@ function redactOutput(text) {
     .replace(/(Bearer\s+)[A-Za-z0-9._~-]+/gi, '$1[redacted]');
 }
 
-function runCategory(category, dryRun) {
+function runCategory(category, dryRun, fromEnv) {
   const tsxCli = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
   if (!existsSync(tsxCli)) {
     log(`${category.id}: failed; local tsx dependency is missing.`);
@@ -262,7 +267,7 @@ function runCategory(category, dryRun) {
     '--force',
     ...(dryRun ? ['--dry-run'] : []),
   ];
-  const childEnv = { ...process.env, ENV_FILE: CLOUD_ENV_FILE };
+  const childEnv = fromEnv ? { ...process.env } : { ...process.env, ENV_FILE: CLOUD_ENV_FILE };
   let result;
   try {
     result = spawnSync(process.execPath, args, {
@@ -295,6 +300,7 @@ function main() {
   if (hasFlag(args, '--help') || hasFlag(args, '-h')) return help();
   const planOnly = hasFlag(args, '--plan-only');
   const dryRun = hasFlag(args, '--dry-run');
+  const fromEnv = hasFlag(args, '--from-env');
   const dailyOnly = hasFlag(args, '--daily-only');
   const weeklyOnly = hasFlag(args, '--weekly-only');
   const monthlyOnly = hasFlag(args, '--monthly-only');
@@ -304,7 +310,7 @@ function main() {
   const dateOverride = optionValue(args, '--date');
   if (dateOverride && !planOnly) fail('--date is permitted only with --plan-only.');
   if (planOnly && dryRun) fail('Choose either --plan-only or --dry-run.');
-  const allowed = new Set(['--plan-only', '--dry-run', '--daily-only', '--weekly-only', '--monthly-only']);
+  const allowed = new Set(['--plan-only', '--dry-run', '--from-env', '--daily-only', '--weekly-only', '--monthly-only']);
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--date' || arg === '--provider-env') {
@@ -317,7 +323,7 @@ function main() {
     }
   }
 
-  loadConfiguration(args);
+  loadConfiguration(args, fromEnv);
   const date = localDate(dateOverride);
   const mode = monthlyOnly ? 'monthly' : weeklyOnly ? 'weekly' : dailyOnly ? 'daily' : 'automatic';
   const plan = buildPlan(date, mode);
@@ -340,7 +346,7 @@ function main() {
   try {
     log(`starting ${plan.categories.length} category refresh(es)${dryRun ? ' in provider dry-run mode' : ''}.`);
     for (const category of plan.categories) {
-      if (!runCategory(category, dryRun)) success = false;
+      if (!runCategory(category, dryRun, fromEnv)) success = false;
     }
   } finally {
     releaseLock(lock);

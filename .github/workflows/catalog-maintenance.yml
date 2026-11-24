@@ -1,0 +1,111 @@
+name: Catalog Maintenance & Cleanup
+
+on:
+  schedule:
+    # 18:15 UTC = 02:15 Asia/Manila
+    - cron: '15 18 * * *'
+  workflow_dispatch:
+    inputs:
+      cadence:
+        description: Refresh cadence to execute
+        required: true
+        default: automatic
+        type: choice
+        options:
+          - automatic
+          - daily
+          - weekly
+          - monthly
+      dry_run:
+        description: Run provider requests and validation without database writes
+        required: true
+        default: false
+        type: boolean
+      compress_images:
+        description: Losslessly compress and upload catalog images after refresh
+        required: true
+        default: true
+        type: boolean
+      run_cleanup:
+        description: Prune terminal game sessions older than 30 days
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalog-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Run catalog refresh
+        env:
+          TZ: Asia/Manila
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          METRIKA_API_TOKEN: ${{ secrets.METRIKA_API_TOKEN }}
+        run: |
+          args=(--from-env)
+          case "${{ inputs.cadence || 'automatic' }}" in
+            daily) args+=(--daily-only) ;;
+            weekly) args+=(--weekly-only) ;;
+            monthly) args+=(--monthly-only) ;;
+          esac
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          node scripts/catalog-maintenance.mjs "${args[@]}"
+
+      - name: Compress catalog images
+        if: ${{ inputs.dry_run != true && inputs.compress_images != false }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+        run: |
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_SECRET_KEY" ]; then
+            npm run catalog:compress-images
+          else
+            echo "Skipping image compression: SUPABASE_URL or SUPABASE_SECRET_KEY is unset."
+          fi
+
+      - name: Prune terminal sessions older than 30 days
+        if: ${{ inputs.dry_run != true }}
+        env:
+          TZ: Asia/Manila
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
+        run: |
+          if [ "${{ inputs.run_cleanup }}" = "true" ] || { [ "${{ github.event_name }}" = "schedule" ] && [ "$(date +%u)" = "1" ]; }; then
+            node scripts/cleanup-records.mjs --days 30 --apply
+          else
+            echo "Skipping record cleanup on non-Monday schedule run."
+          fi
