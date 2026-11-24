@@ -195,6 +195,24 @@ export async function grantStaffMember(
   },
 ) {
   const row = await prisma.$transaction(async (tx) => {
+    const existing = await tx.staffMember.findUnique({ where: { userId: input.userId } });
+    if (
+      existing &&
+      existing.revokedAt === null &&
+      existing.role === 'SUPERADMIN' &&
+      input.role !== 'SUPERADMIN'
+    ) {
+      const activeSuperAdmins = await tx.staffMember.count({
+        where: { role: 'SUPERADMIN', revokedAt: null },
+      });
+      if (activeSuperAdmins <= 1) {
+        throw ApiError.conflict(
+          'Cannot demote the last remaining active superadmin.',
+          'LAST_SUPERADMIN_PROTECTED',
+        );
+      }
+    }
+
     const saved = await tx.staffMember.upsert({
       where: { userId: input.userId },
       create: {
@@ -246,14 +264,14 @@ export async function revokeStaffMember(
     return { userId: existing.userId, revokedAt: existing.revokedAt.toISOString() };
   }
 
-  if (existing.role === 'ADMIN') {
-    const activeAdmins = await prisma.staffMember.count({
-      where: { role: 'ADMIN', revokedAt: null },
+  if (existing.role === 'SUPERADMIN') {
+    const activeSuperAdmins = await prisma.staffMember.count({
+      where: { role: 'SUPERADMIN', revokedAt: null },
     });
-    if (activeAdmins <= 1) {
+    if (activeSuperAdmins <= 1) {
       throw ApiError.conflict(
-        'Cannot revoke the last remaining active administrator.',
-        'LAST_ADMIN_PROTECTED',
+        'Cannot revoke the last remaining active superadmin.',
+        'LAST_SUPERADMIN_PROTECTED',
       );
     }
   }

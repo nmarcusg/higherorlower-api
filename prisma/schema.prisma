@@ -87,6 +87,7 @@ enum CatalogRefreshStatus {
 enum StaffRole {
   MODERATOR
   ADMIN
+  SUPERADMIN
 }
 
 enum CreatorTier {

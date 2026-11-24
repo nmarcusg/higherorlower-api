@@ -2,6 +2,17 @@ import type { NextFunction, Request, Response } from 'express';
 import type { PrismaClient, StaffRole } from '@prisma/client';
 import { ApiError } from '../middleware/error-handler';
 
+export const ROLE_RANK: Record<StaffRole, number> = {
+  MODERATOR: 1,
+  ADMIN: 2,
+  SUPERADMIN: 3,
+};
+
+/** Return true when `role` meets or exceeds `minRole` in the staff hierarchy. */
+export function hasStaffRole(role: StaffRole, minRole: StaffRole): boolean {
+  return ROLE_RANK[role] >= ROLE_RANK[minRole];
+}
+
 /**
  * Staff role enforcement middleware.
  *
@@ -36,8 +47,24 @@ export function createRequireStaff(
         return;
       }
 
-      if (minRole === 'ADMIN' && member.role !== 'ADMIN') {
-        next(new ApiError(403, 'ADMIN_REQUIRED', 'Administrator role is required for this action.'));
+      if (!hasStaffRole(member.role, minRole)) {
+        if (minRole === 'SUPERADMIN') {
+          next(
+            new ApiError(
+              403,
+              'SUPERADMIN_REQUIRED',
+              'Superadmin role is required for this action.',
+            ),
+          );
+        } else {
+          next(
+            new ApiError(
+              403,
+              'ADMIN_REQUIRED',
+              'Administrator role is required for this action.',
+            ),
+          );
+        }
         return;
       }
 
@@ -56,8 +83,8 @@ export function staffContextOf(res: { locals: Record<string, unknown> }): {
 } {
   const actorUserId = res.locals.creatorId;
   const actorRole = res.locals.staffRole;
-  if (typeof actorUserId !== 'string' || (actorRole !== 'MODERATOR' && actorRole !== 'ADMIN')) {
+  if (typeof actorUserId !== 'string' || typeof actorRole !== 'string' || !(actorRole in ROLE_RANK)) {
     throw new Error('Staff context missing from request.');
   }
-  return { actorUserId, actorRole };
+  return { actorUserId, actorRole: actorRole as StaffRole };
 }

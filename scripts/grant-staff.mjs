@@ -3,18 +3,19 @@
  * Grant or restore a staff role in `staff_members`.
  *
  * Usage:
- *   npm run staff:grant -- <userId> <ADMIN|MODERATOR> [email]
+ *   npm run staff:grant -- <userId> <SUPERADMIN|ADMIN|MODERATOR> [email]
  */
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
+const VALID_ROLES = new Set(['SUPERADMIN', 'ADMIN', 'MODERATOR']);
 const argv = process.argv.slice(2);
 const [userId, rawRole = 'ADMIN', email] = argv;
 const role = rawRole.toUpperCase();
 
-if (!userId || (role !== 'ADMIN' && role !== 'MODERATOR')) {
+if (!userId || !VALID_ROLES.has(role)) {
   process.stderr.write(
-    'Usage: npm run staff:grant -- <supabaseUserId> <ADMIN|MODERATOR> [email]\n',
+    'Usage: npm run staff:grant -- <supabaseUserId> <SUPERADMIN|ADMIN|MODERATOR> [email]\n',
   );
   process.exit(2);
 }

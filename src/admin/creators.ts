@@ -7,6 +7,7 @@ import type {
 } from '@prisma/client';
 import { ApiError } from '../middleware/error-handler';
 import { writeAudit } from './audit';
+import { hasStaffRole } from './auth';
 
 export async function listAdminCreators(
   prisma: PrismaClient,
@@ -388,7 +389,7 @@ export async function applyCreatorRestriction(
     actorRole: StaffRole;
   },
 ) {
-  if (input.type === 'SUSPENDED' && input.actorRole !== 'ADMIN') {
+  if (input.type === 'SUSPENDED' && !hasStaffRole(input.actorRole, 'ADMIN')) {
     throw new ApiError(403, 'ADMIN_REQUIRED', 'Only administrators can suspend creator accounts.');
   }
   const existing = await prisma.creatorProfile.findUnique({ where: { userId: input.userId } });
@@ -454,7 +455,7 @@ export async function liftCreatorRestriction(
     where: { id: input.restrictionId, userId: input.userId },
   });
   if (!existing) throw ApiError.notFound('Restriction not found.');
-  if (existing.type === 'SUSPENDED' && input.actorRole !== 'ADMIN') {
+  if (existing.type === 'SUSPENDED' && !hasStaffRole(input.actorRole, 'ADMIN')) {
     throw new ApiError(403, 'ADMIN_REQUIRED', 'Only administrators can lift suspensions.');
   }
 

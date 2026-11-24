@@ -5,8 +5,9 @@ import type { Env } from '../env';
 import type { GameRuntime } from '../games/runtime';
 import type { RoomRuntime } from '../rooms/runtime';
 import { createRequireCreator, type CreatorVerifier } from '../middleware/creator-auth';
+import { ApiError } from '../middleware/error-handler';
 import { adminRateLimit } from '../middleware/rate-limit';
-import { createRequireStaff, staffContextOf } from './auth';
+import { createRequireStaff, hasStaffRole, staffContextOf } from './auth';
 import { getAdminDashboard } from './dashboard';
 import {
   blockAndStripMedia,
@@ -52,6 +53,7 @@ const paginationQuery = z.object({
 });
 
 const reasonSchema = z.string().trim().min(3).max(400);
+const ADMIN_ALLOWED_SETTING_KEYS = new Set<SettingKey>(['maintenance.banner']);
 
 export interface AdminRouterDeps {
   prisma: PrismaClient;
@@ -71,6 +73,7 @@ export function createAdminRouter({
   const router = Router();
   const requireMod = createRequireStaff(prisma, 'MODERATOR');
   const requireAdmin = createRequireStaff(prisma, 'ADMIN');
+  const requireSuperAdmin = createRequireStaff(prisma, 'SUPERADMIN');
 
   router.use(createRequireCreator(env, { verify: verifyCreator, prisma, syncProfile: false }));
   router.use(requireMod);
@@ -244,7 +247,7 @@ export function createAdminRouter({
     }
   });
 
-  router.post('/creators/:userId/pro', requireAdmin, async (req, res, next) => {
+  router.post('/creators/:userId/pro', requireSuperAdmin, async (req, res, next) => {
     try {
       const { userId } = z.object({ userId: z.string().min(1).max(128) }).parse(req.params);
       const body = z
@@ -263,7 +266,7 @@ export function createAdminRouter({
     }
   });
 
-  router.post('/creators/:userId/caps', requireAdmin, async (req, res, next) => {
+  router.post('/creators/:userId/caps', requireSuperAdmin, async (req, res, next) => {
     try {
       const { userId } = z.object({ userId: z.string().min(1).max(128) }).parse(req.params);
       const body = z
@@ -334,7 +337,7 @@ export function createAdminRouter({
     }
   });
 
-  // 5. Payments & Platform Settings (Admin only)
+  // 5. Payments & Platform Settings (Admin: payments + maintenance.banner; Superadmin: pricing, ads, kill-switches)
   router.get('/payments', requireAdmin, async (req, res, next) => {
     try {
       const q = paginationQuery
@@ -394,7 +397,7 @@ export function createAdminRouter({
         .object({
           reason: z.string().trim().max(400).optional(),
           updates: z
-            .record(
+            .partialRecord(
               z.enum(SETTING_KEYS as unknown as [SettingKey, ...SettingKey[]]),
               z.union([z.boolean(), z.number().finite(), z.string().max(20_000)]),
             )
@@ -403,6 +406,15 @@ export function createAdminRouter({
         .strict()
         .parse(req.body);
       const { actorUserId, actorRole } = staffContextOf(res);
+      const keys = Object.keys(body.updates) as SettingKey[];
+      const requiresSuperAdmin = keys.some((key) => !ADMIN_ALLOWED_SETTING_KEYS.has(key));
+      if (requiresSuperAdmin && !hasStaffRole(actorRole, 'SUPERADMIN')) {
+        throw new ApiError(
+          403,
+          'SUPERADMIN_REQUIRED',
+          'Superadmin role is required to modify payment, ad, or feature kill-switch settings.',
+        );
+      }
       res.json(
         await updateSettings(prisma, env, body.updates, {
           actorUserId,
@@ -482,8 +494,8 @@ export function createAdminRouter({
     }
   });
 
-  // 8. System, Rollup, Cleanup & Staff (Admin only)
-  router.get('/system', requireAdmin, async (_req, res, next) => {
+  // 8. System, Rollup, Cleanup & Staff (Superadmin only)
+  router.get('/system', requireSuperAdmin, async (_req, res, next) => {
     try {
       res.json(await getAdminSystemOverview(prisma, env));
     } catch (err) {
@@ -491,7 +503,7 @@ export function createAdminRouter({
     }
   });
 
-  router.post('/system/rollup', requireAdmin, async (_req, res, next) => {
+  router.post('/system/rollup', requireSuperAdmin, async (_req, res, next) => {
     try {
       const actor = staffContextOf(res);
       res.json(await runAdminRollup(prisma, actor));
@@ -500,7 +512,7 @@ export function createAdminRouter({
     }
   });
 
-  router.post('/system/cleanup', requireAdmin, async (req, res, next) => {
+  router.post('/system/cleanup', requireSuperAdmin, async (req, res, next) => {
     try {
       const body = z
         .object({
@@ -516,7 +528,7 @@ export function createAdminRouter({
     }
   });
 
-  router.get('/staff', requireAdmin, async (_req, res, next) => {
+  router.get('/staff', requireSuperAdmin, async (_req, res, next) => {
     try {
       res.json(await listStaffMembers(prisma));
     } catch (err) {
@@ -524,12 +536,12 @@ export function createAdminRouter({
     }
   });
 
-  router.post('/staff', requireAdmin, async (req, res, next) => {
+  router.post('/staff', requireSuperAdmin, async (req, res, next) => {
     try {
       const body = z
         .object({
           userId: z.string().trim().min(1).max(128),
-          role: z.enum(['MODERATOR', 'ADMIN']),
+          role: z.enum(['MODERATOR', 'ADMIN', 'SUPERADMIN']),
           email: z.string().trim().email().optional(),
           reason: z.string().trim().max(400).optional(),
         })
@@ -542,7 +554,7 @@ export function createAdminRouter({
     }
   });
 
-  router.delete('/staff/:userId', requireAdmin, async (req, res, next) => {
+  router.delete('/staff/:userId', requireSuperAdmin, async (req, res, next) => {
     try {
       const { userId } = z.object({ userId: z.string().min(1).max(128) }).parse(req.params);
       const reason =
