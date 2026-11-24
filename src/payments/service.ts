@@ -67,6 +67,13 @@ export async function createXenditInvoiceUpgrade(
       'Xendit is not configured on this server.',
     );
   }
+  if (secretKey.startsWith('xnd_public_')) {
+    throw new ApiError(
+      503,
+      'PAYMENT_PROVIDER_UNCONFIGURED',
+      'XENDIT_SECRET_KEY is set to a Xendit public key. Use a Secret API key (Money-In → Invoices: Write) instead.',
+    );
+  }
 
   const amountPhp = settings.payments.pricePhp;
   const externalId = `hl-pro-${creatorId}-${Date.now()}`;
@@ -97,7 +104,36 @@ export async function createXenditInvoiceUpgrade(
   });
 
   if (!res.ok) {
-    throw new ApiError(502, 'PAYMENT_UPSTREAM_FAILED', 'Could not create Xendit checkout invoice.');
+    let errorCode = '';
+    try {
+      const errBody = (await res.json()) as { error_code?: unknown };
+      if (typeof errBody?.error_code === 'string') {
+        errorCode = errBody.error_code.trim();
+      }
+    } catch {
+      // Ignore non-JSON error bodies from upstream.
+    }
+    if (res.status === 401 || errorCode === 'INVALID_API_KEY') {
+      throw new ApiError(
+        502,
+        'PAYMENT_UPSTREAM_FAILED',
+        'Xendit rejected the configured Secret API key. Verify XENDIT_SECRET_KEY on the server.',
+      );
+    }
+    if (res.status === 403 || errorCode === 'REQUEST_FORBIDDEN_ERROR') {
+      throw new ApiError(
+        502,
+        'PAYMENT_UPSTREAM_FAILED',
+        'Xendit API key lacks permission to create invoices. Enable Money-In → Invoices: Write on the secret key.',
+      );
+    }
+    throw new ApiError(
+      502,
+      'PAYMENT_UPSTREAM_FAILED',
+      errorCode
+        ? `Could not create Xendit checkout invoice (${errorCode}).`
+        : 'Could not create Xendit checkout invoice.',
+    );
   }
 
   const payload = (await res.json()) as { id?: unknown; invoice_url?: unknown };

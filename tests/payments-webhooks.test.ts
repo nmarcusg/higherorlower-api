@@ -48,6 +48,123 @@ describe('Xendit + Ko-fi unified payments & webhooks', () => {
     });
   });
 
+  it('rejects a Xendit public key pasted into XENDIT_SECRET_KEY (503 PAYMENT_PROVIDER_UNCONFIGURED)', async () => {
+    invalidateSettingsCache();
+    const prisma = {
+      appSetting: {
+        findMany: vi.fn().mockResolvedValue([{ key: 'payments.xendit.enabled', value: true }]),
+      },
+      creatorProfile: {
+        findUnique: vi.fn().mockResolvedValue({ userId: 'u1', tier: 'FREE', email: 'u1@example.com' }),
+      },
+    } as unknown as PrismaClient;
+
+    const envWithPublicKey: Env = {
+      ...paymentEnv,
+      payments: { ...paymentEnv.payments!, xenditSecretKey: 'xnd_public_development_example' },
+    };
+
+    await expect(createXenditInvoiceUpgrade(prisma, envWithPublicKey, 'u1')).rejects.toMatchObject({
+      statusCode: 503,
+      code: 'PAYMENT_PROVIDER_UNCONFIGURED',
+      message: expect.stringContaining('public key'),
+    });
+  });
+
+  it('maps Xendit 401 INVALID_API_KEY and 403 REQUEST_FORBIDDEN_ERROR to actionable 502 messages', async () => {
+    invalidateSettingsCache();
+    const prisma = {
+      appSetting: {
+        findMany: vi.fn().mockResolvedValue([{ key: 'payments.xendit.enabled', value: true }]),
+      },
+      creatorProfile: {
+        findUnique: vi.fn().mockResolvedValue({ userId: 'u1', tier: 'FREE', email: 'u1@example.com' }),
+      },
+    } as unknown as PrismaClient;
+
+    await expect(
+      createXenditInvoiceUpgrade(prisma, paymentEnv, 'u1', {
+        fetchImpl: async () => ({
+          ok: false,
+          status: 401,
+          json: async () => ({ error_code: 'INVALID_API_KEY' }),
+        }),
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 502,
+      code: 'PAYMENT_UPSTREAM_FAILED',
+      message: expect.stringContaining('Verify XENDIT_SECRET_KEY'),
+    });
+
+    await expect(
+      createXenditInvoiceUpgrade(prisma, paymentEnv, 'u1', {
+        fetchImpl: async () => ({
+          ok: false,
+          status: 403,
+          json: async () => ({ error_code: 'REQUEST_FORBIDDEN_ERROR' }),
+        }),
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 502,
+      code: 'PAYMENT_UPSTREAM_FAILED',
+      message: expect.stringContaining('Invoices: Write'),
+    });
+  });
+
+  it('creates a Xendit checkout invoice on 200 and records a PENDING payment row', async () => {
+    invalidateSettingsCache();
+    const paymentUpsert = vi.fn().mockResolvedValue({});
+    const prisma = {
+      appSetting: {
+        findMany: vi.fn().mockResolvedValue([
+          { key: 'payments.xendit.enabled', value: true },
+          { key: 'payments.price_php', value: 199 },
+        ]),
+      },
+      creatorProfile: {
+        findUnique: vi.fn().mockResolvedValue({
+          userId: 'u1',
+          tier: 'FREE',
+          email: 'creator@example.com',
+        }),
+      },
+      payment: {
+        upsert: paymentUpsert,
+      },
+    } as unknown as PrismaClient;
+
+    const result = await createXenditInvoiceUpgrade(prisma, paymentEnv, 'u1', {
+      origin: 'https://higher-lower-mult.vercel.app',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: 'inv-xnd-123',
+          invoice_url: 'https://checkout-staging.xendit.co/web/inv-xnd-123',
+        }),
+      }),
+    });
+
+    expect(result).toEqual({
+      invoiceUrl: 'https://checkout-staging.xendit.co/web/inv-xnd-123',
+      providerRef: 'inv-xnd-123',
+      amountPhp: 199,
+    });
+    expect(paymentUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { provider_providerRef: { provider: 'XENDIT', providerRef: 'inv-xnd-123' } },
+        create: expect.objectContaining({
+          userId: 'u1',
+          provider: 'XENDIT',
+          providerRef: 'inv-xnd-123',
+          status: 'PENDING',
+          amountMinor: 19900,
+          currency: 'PHP',
+        }),
+      }),
+    );
+  });
+
   it('verifies Xendit webhook token and idempotently promotes creator to PRO', async () => {
     const profileUpdate = vi.fn().mockResolvedValue({});
     const paymentUpsert = vi.fn().mockResolvedValue({});
