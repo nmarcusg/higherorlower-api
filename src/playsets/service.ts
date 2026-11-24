@@ -25,6 +25,7 @@ export interface PlaysetSummary {
   metricUnit: string;
   itemCount: number;
   revision: number;
+  updatedAt?: string;
 }
 
 /** A preview item intentionally omits numeric values. */
@@ -38,6 +39,7 @@ export interface PlaysetPreviewItem {
 }
 
 export interface PlaysetDetail extends PlaysetSummary {
+  visibility: 'PUBLIC' | 'UNLISTED';
   items: PlaysetPreviewItem[];
 }
 
@@ -65,6 +67,7 @@ type PlaysetRow = {
   metricName: string;
   metricUnit: string;
   revision: number;
+  updatedAt?: Date;
   _count?: { items: number };
 };
 
@@ -77,6 +80,7 @@ function toSummary(row: PlaysetRow): PlaysetSummary {
     metricUnit: row.metricUnit,
     revision: row.revision,
     itemCount: row._count?.items ?? 0,
+    ...(row.updatedAt ? { updatedAt: row.updatedAt.toISOString() } : {}),
   };
 }
 
@@ -139,6 +143,7 @@ export async function getPublishedPlayset(
 
   return {
     ...toSummary({ ...row, _count: { items: row.items.length } }),
+    visibility: row.visibility === 'UNLISTED' ? 'UNLISTED' : 'PUBLIC',
     items: row.items.map((item) => ({
       id: item.id,
       name: item.name,

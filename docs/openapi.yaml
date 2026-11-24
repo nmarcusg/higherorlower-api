@@ -1730,6 +1730,9 @@ components:
           type: integer
         revision:
           type: integer
+        updatedAt:
+          type: string
+          format: date-time
 
     PlaysetPreviewItem:
       type: object
@@ -1753,8 +1756,11 @@ components:
       allOf:
         - $ref: '#/components/schemas/PlaysetSummary'
         - type: object
-          required: [items]
+          required: [visibility, items]
           properties:
+            visibility:
+              type: string
+              enum: [PUBLIC, UNLISTED]
             items:
               type: array
               items:
