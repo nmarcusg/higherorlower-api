@@ -39,6 +39,7 @@ import {
   grantStaffMember,
   listAuditLogs,
   listStaffMembers,
+  revokeStaffInvite,
   revokeStaffMember,
   runAdminCleanup,
   runAdminRollup,
@@ -84,12 +85,17 @@ export function createAdminRouter({
     const creator = (res.locals.creator ?? {}) as {
       email?: string | null;
       displayName?: string | null;
+      username?: string | null;
+      authProvider?: string | null;
     };
     res.json({
       userId: res.locals.creatorId,
       role: res.locals.staffRole,
       email: (res.locals.staffEmail as string | null | undefined) ?? creator.email ?? null,
       displayName: creator.displayName ?? null,
+      username: (res.locals.staffUsername as string | null | undefined) ?? creator.username ?? null,
+      authProvider:
+        (res.locals.staffProvider as string | null | undefined) ?? creator.authProvider ?? null,
     });
   });
 
@@ -540,15 +546,31 @@ export function createAdminRouter({
     try {
       const body = z
         .object({
-          userId: z.string().trim().min(1).max(128),
+          userId: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(128).optional()),
           role: z.enum(['MODERATOR', 'ADMIN', 'SUPERADMIN']),
-          email: z.string().trim().email().optional(),
-          reason: z.string().trim().max(400).optional(),
+          email: z.preprocess(emptyToUndefined, z.string().trim().email().max(254).optional()),
+          provider: z.preprocess(emptyToUndefined, z.enum(['google', 'discord']).optional()),
+          reason: z.preprocess(emptyToUndefined, z.string().trim().max(400).optional()),
         })
         .strict()
+        .refine((v) => Boolean(v.userId || v.email), {
+          message: 'Provide either an email address or a Supabase user ID.',
+        })
         .parse(req.body);
       const { actorUserId, actorRole } = staffContextOf(res);
       res.status(201).json(await grantStaffMember(prisma, { ...body, actorUserId, actorRole }));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/staff/invites/:inviteId', requireSuperAdmin, async (req, res, next) => {
+    try {
+      const { inviteId } = z.object({ inviteId: z.string().uuid() }).parse(req.params);
+      const reason =
+        typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 400) : undefined;
+      const { actorUserId, actorRole } = staffContextOf(res);
+      res.json(await revokeStaffInvite(prisma, { inviteId, reason, actorUserId, actorRole }));
     } catch (err) {
       next(err);
     }

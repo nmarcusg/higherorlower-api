@@ -168,17 +168,57 @@ export async function runAdminCleanup(
 }
 
 export async function listStaffMembers(prisma: PrismaClient) {
-  const rows = await prisma.staffMember.findMany({
-    orderBy: [{ revokedAt: 'asc' }, { role: 'asc' }, { createdAt: 'asc' }],
-  });
+  const [rows, invites] = await Promise.all([
+    prisma.staffMember.findMany({
+      orderBy: [{ revokedAt: 'asc' }, { role: 'asc' }, { createdAt: 'asc' }],
+    }),
+    typeof prisma.staffInvite?.findMany === 'function'
+      ? prisma.staffInvite.findMany({
+          where: { revokedAt: null, claimedAt: null },
+          orderBy: { createdAt: 'desc' },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const userIds = rows.map((r) => r.userId);
+  const profiles =
+    userIds.length > 0 && typeof prisma.creatorProfile?.findMany === 'function'
+      ? await prisma.creatorProfile.findMany({
+          where: { userId: { in: userIds } },
+          select: {
+            userId: true,
+            email: true,
+            displayName: true,
+            handle: true,
+            authProvider: true,
+          },
+        })
+      : [];
+  const profileMap = new Map(profiles.map((p) => [p.userId, p]));
+
   return {
-    staff: rows.map((r) => ({
-      userId: r.userId,
-      role: r.role,
-      email: r.email,
-      grantedBy: r.grantedBy,
-      createdAt: r.createdAt.toISOString(),
-      revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
+    staff: rows.map((r) => {
+      const profile = profileMap.get(r.userId);
+      return {
+        userId: r.userId,
+        role: r.role,
+        email: r.email ?? profile?.email ?? null,
+        displayName: r.displayName ?? profile?.displayName ?? null,
+        username: r.username ?? profile?.handle ?? null,
+        authProvider: r.authProvider ?? profile?.authProvider ?? null,
+        grantedBy: r.grantedBy,
+        createdAt: r.createdAt.toISOString(),
+        revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
+      };
+    }),
+    invites: invites.map((inv) => ({
+      id: inv.id,
+      email: inv.email,
+      role: inv.role,
+      provider: inv.provider,
+      invitedBy: inv.invitedBy,
+      reason: inv.reason,
+      createdAt: inv.createdAt.toISOString(),
     })),
   };
 }
@@ -186,16 +226,131 @@ export async function listStaffMembers(prisma: PrismaClient) {
 export async function grantStaffMember(
   prisma: PrismaClient,
   input: {
-    userId: string;
+    userId?: string;
     role: StaffRole;
     email?: string;
+    provider?: 'google' | 'discord';
     reason?: string;
     actorUserId: string;
     actorRole: StaffRole;
   },
 ) {
+  const normalizedEmail = input.email?.trim().toLowerCase() || undefined;
+  let targetUserId = input.userId?.trim() || undefined;
+
+  if (!targetUserId && !normalizedEmail) {
+    throw ApiError.badRequest('Provide either an email address or a Supabase user ID.');
+  }
+
+  // Resolve existing user ID cleanly when only an email is provided.
+  if (!targetUserId && normalizedEmail) {
+    const matchedIds = new Set<string>();
+    if (typeof prisma.creatorProfile?.findMany === 'function') {
+      const profiles = await prisma.creatorProfile.findMany({
+        where: {
+          email: { equals: normalizedEmail, mode: 'insensitive' },
+          ...(input.provider
+            ? { authProvider: { equals: input.provider, mode: 'insensitive' } }
+            : {}),
+        },
+        select: { userId: true },
+        take: 2,
+      });
+      for (const p of profiles) matchedIds.add(p.userId);
+    }
+    if (typeof prisma.staffMember?.findMany === 'function') {
+      const existingStaff = await prisma.staffMember.findMany({
+        where: {
+          email: { equals: normalizedEmail, mode: 'insensitive' },
+          ...(input.provider
+            ? { authProvider: { equals: input.provider, mode: 'insensitive' } }
+            : {}),
+        },
+        select: { userId: true },
+        take: 2,
+      });
+      for (const s of existingStaff) matchedIds.add(s.userId);
+    }
+    if (matchedIds.size === 1) {
+      targetUserId = Array.from(matchedIds)[0];
+    }
+  }
+
+  if (!targetUserId) {
+    if (!normalizedEmail) {
+      throw ApiError.badRequest('Provide a valid email address or user ID.');
+    }
+    const now = new Date();
+    const invite = await prisma.$transaction(async (tx) => {
+      const savedInvite = await tx.staffInvite.upsert({
+        where: { email: normalizedEmail },
+        create: {
+          email: normalizedEmail,
+          role: input.role,
+          provider: input.provider ?? null,
+          invitedBy: input.actorUserId,
+          reason: input.reason ?? null,
+          createdAt: now,
+          claimedAt: null,
+          claimedById: null,
+          revokedAt: null,
+        },
+        update: {
+          role: input.role,
+          provider: input.provider ?? null,
+          invitedBy: input.actorUserId,
+          reason: input.reason ?? null,
+          createdAt: now,
+          claimedAt: null,
+          claimedById: null,
+          revokedAt: null,
+        },
+      });
+      await writeAudit(tx, {
+        actorUserId: input.actorUserId,
+        actorRole: input.actorRole,
+        action: 'STAFF_INVITED',
+        targetType: 'staff_invite',
+        targetId: normalizedEmail,
+        reason: input.reason ?? `Invited ${normalizedEmail} as ${input.role}`,
+        metadata: { role: input.role, provider: input.provider ?? null },
+      });
+      return savedInvite;
+    });
+
+    return {
+      status: 'PENDING_INVITE' as const,
+      invite: {
+        id: invite.id,
+        email: invite.email,
+        role: invite.role,
+        provider: invite.provider,
+        invitedBy: invite.invitedBy,
+        reason: invite.reason,
+        createdAt: invite.createdAt.toISOString(),
+      },
+    };
+  }
+
+  const resolvedUserId = targetUserId;
+  const matchedProfile =
+    typeof prisma.creatorProfile?.findUnique === 'function'
+      ? await prisma.creatorProfile.findUnique({
+          where: { userId: resolvedUserId },
+          select: {
+            email: true,
+            displayName: true,
+            handle: true,
+            authProvider: true,
+          },
+        })
+      : null;
+
+  const resolvedEmail =
+    normalizedEmail ?? matchedProfile?.email?.trim().toLowerCase() ?? undefined;
+
   const row = await prisma.$transaction(async (tx) => {
-    const existing = await tx.staffMember.findUnique({ where: { userId: input.userId } });
+    const existing = await tx.staffMember.findUnique({ where: { userId: resolvedUserId } });
     if (
       existing &&
       existing.revokedAt === null &&
@@ -214,27 +369,45 @@ export async function grantStaffMember(
     }
 
     const saved = await tx.staffMember.upsert({
-      where: { userId: input.userId },
+      where: { userId: resolvedUserId },
       create: {
-        userId: input.userId,
+        userId: resolvedUserId,
         role: input.role,
-        email: input.email ?? null,
+        email: resolvedEmail ?? null,
+        displayName: matchedProfile?.displayName ?? null,
+        username: matchedProfile?.handle ?? null,
+        authProvider: matchedProfile?.authProvider ?? input.provider ?? null,
         grantedBy: input.actorUserId,
         revokedAt: null,
       },
       update: {
         role: input.role,
-        ...(input.email ? { email: input.email } : {}),
+        ...(resolvedEmail ? { email: resolvedEmail } : {}),
+        ...(matchedProfile?.displayName ? { displayName: matchedProfile.displayName } : {}),
+        ...(matchedProfile?.handle ? { username: matchedProfile.handle } : {}),
+        ...(matchedProfile?.authProvider
+          ? { authProvider: matchedProfile.authProvider }
+          : input.provider
+            ? { authProvider: input.provider }
+            : {}),
         grantedBy: input.actorUserId,
         revokedAt: null,
       },
     });
+
+    if (resolvedEmail && typeof tx.staffInvite?.updateMany === 'function') {
+      await tx.staffInvite.updateMany({
+        where: { email: resolvedEmail, claimedAt: null, revokedAt: null },
+        data: { claimedAt: new Date(), claimedById: resolvedUserId },
+      });
+    }
+
     await writeAudit(tx, {
       actorUserId: input.actorUserId,
       actorRole: input.actorRole,
       action: 'STAFF_GRANTED',
       targetType: 'staff_member',
-      targetId: input.userId,
+      targetId: resolvedUserId,
       reason: input.reason ?? `Granted ${input.role}`,
       metadata: { role: input.role, email: saved.email },
     });
@@ -242,11 +415,54 @@ export async function grantStaffMember(
   });
 
   return {
+    status: 'ACTIVE' as const,
     userId: row.userId,
     role: row.role,
     email: row.email,
+    displayName: row.displayName ?? matchedProfile?.displayName ?? null,
+    username: row.username ?? matchedProfile?.handle ?? null,
+    authProvider: row.authProvider ?? matchedProfile?.authProvider ?? null,
     revokedAt: null,
   };
+}
+
+export async function revokeStaffInvite(
+  prisma: PrismaClient,
+  input: {
+    inviteId: string;
+    reason?: string;
+    actorUserId: string;
+    actorRole: StaffRole;
+  },
+) {
+  const existing = await prisma.staffInvite.findUnique({ where: { id: input.inviteId } });
+  if (!existing) throw ApiError.notFound('Staff invite not found.');
+  if (existing.revokedAt !== null || existing.claimedAt !== null) {
+    return {
+      id: existing.id,
+      email: existing.email,
+      revokedAt: (existing.revokedAt ?? existing.claimedAt)!.toISOString(),
+    };
+  }
+
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    await tx.staffInvite.update({
+      where: { id: input.inviteId },
+      data: { revokedAt: now },
+    });
+    await writeAudit(tx, {
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: 'STAFF_INVITE_REVOKED',
+      targetType: 'staff_invite',
+      targetId: existing.email,
+      reason: input.reason ?? 'Revoked pending staff invite',
+      metadata: { inviteId: existing.id, previousRole: existing.role },
+    });
+  });
+
+  return { id: existing.id, email: existing.email, revokedAt: now.toISOString() };
 }
 
 export async function revokeStaffMember(

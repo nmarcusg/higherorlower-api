@@ -29,9 +29,15 @@ const testEnv: Env = {
 function runMiddleware(
   mw: (req: Request, res: Response, next: NextFunction) => Promise<void>,
   creatorId?: string,
+  creator?: Record<string, unknown>,
 ) {
   const req = {} as Request;
-  const res = { locals: creatorId ? { creatorId } : {} } as unknown as Response;
+  const res = {
+    locals: {
+      ...(creatorId ? { creatorId } : {}),
+      ...(creator ? { creator } : {}),
+    },
+  } as unknown as Response;
   let captured: unknown = 'NOT_CALLED';
   return mw(req, res, ((err?: unknown) => {
     captured = err;
@@ -423,5 +429,202 @@ describe('feature flags & public settings', () => {
     await expect(
       assertFeatureEnabled(prisma, testEnv, 'rooms.create.enabled', 'Rooms paused.'),
     ).rejects.toMatchObject({ statusCode: 503, code: 'FEATURE_DISABLED' });
+  });
+});
+
+describe('email staff invites & verified auto-claim', () => {
+  it('auto-claims a pending email invite on verified Google login and audits it', async () => {
+    const inviteRow = {
+      id: '11111111-1111-4111-8111-111111111111',
+      email: 'alice@example.com',
+      role: 'ADMIN' as const,
+      provider: 'google',
+      invitedBy: 'super-1',
+      reason: 'Trusted ops',
+      createdAt: new Date('2026-11-24T10:00:00Z'),
+      claimedAt: null,
+      claimedById: null,
+      revokedAt: null,
+    };
+    const updateManyInvite = vi.fn().mockResolvedValue({ count: 1 });
+    const upsertStaff = vi.fn().mockResolvedValue({
+      userId: 'user-alice',
+      role: 'ADMIN',
+      email: 'alice@example.com',
+      displayName: 'Alice',
+      username: null,
+      authProvider: 'google',
+      revokedAt: null,
+    });
+    const auditCreate = vi.fn().mockResolvedValue({});
+
+    const prisma = {
+      staffMember: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      staffInvite: {
+        findFirst: vi.fn().mockResolvedValue(inviteRow),
+      },
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn({
+          staffInvite: { updateMany: updateManyInvite },
+          staffMember: { upsert: upsertStaff },
+          adminAuditLog: { create: auditCreate },
+        }),
+      ),
+    } as unknown as PrismaClient;
+
+    const { err, res } = await runMiddleware(createRequireStaff(prisma, 'ADMIN'), 'user-alice', {
+      id: 'user-alice',
+      email: 'Alice@Example.com',
+      emailVerified: true,
+      displayName: 'Alice',
+      username: null,
+      authProvider: 'google',
+      authProviders: ['google'],
+    });
+
+    expect(err).toBeUndefined();
+    expect((res.locals as { staffRole?: string }).staffRole).toBe('ADMIN');
+    expect(updateManyInvite).toHaveBeenCalledTimes(1);
+    expect(upsertStaff).toHaveBeenCalledTimes(1);
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'STAFF_INVITE_CLAIMED',
+          targetId: 'user-alice',
+        }),
+      }),
+    );
+  });
+
+  it('rejects invite auto-claim when email is unverified or provider mismatches', async () => {
+    const inviteRow = {
+      id: '22222222-2222-4222-8222-222222222222',
+      email: 'alice@example.com',
+      role: 'MODERATOR' as const,
+      provider: 'google',
+      invitedBy: 'super-1',
+      reason: null,
+      createdAt: new Date('2026-11-24T10:00:00Z'),
+      claimedAt: null,
+      claimedById: null,
+      revokedAt: null,
+    };
+    const txSpy = vi.fn();
+    const prisma = {
+      staffMember: { findUnique: vi.fn().mockResolvedValue(null) },
+      staffInvite: { findFirst: vi.fn().mockResolvedValue(inviteRow) },
+      $transaction: txSpy,
+    } as unknown as PrismaClient;
+
+    const unverified = await runMiddleware(
+      createRequireStaff(prisma, 'MODERATOR'),
+      'user-alice',
+      {
+        id: 'user-alice',
+        email: 'alice@example.com',
+        emailVerified: false,
+        authProvider: 'google',
+        authProviders: ['google'],
+      },
+    );
+    expect((unverified.err as ApiError).statusCode).toBe(403);
+    expect((unverified.err as ApiError).code).toBe('STAFF_REQUIRED');
+
+    const wrongProvider = await runMiddleware(
+      createRequireStaff(prisma, 'MODERATOR'),
+      'user-alice',
+      {
+        id: 'user-alice',
+        email: 'alice@example.com',
+        emailVerified: true,
+        authProvider: 'discord',
+        authProviders: ['discord'],
+      },
+    );
+    expect((wrongProvider.err as ApiError).statusCode).toBe(403);
+    expect((wrongProvider.err as ApiError).code).toBe('STAFF_REQUIRED');
+    expect(txSpy).not.toHaveBeenCalled();
+  });
+
+  it('creates PENDING_INVITE for unknown emails and grants ACTIVE when email matches a CreatorProfile', async () => {
+    const prismaPending = {
+      creatorProfile: { findMany: vi.fn().mockResolvedValue([]) },
+      staffMember: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn({
+          staffInvite: {
+            upsert: vi.fn().mockResolvedValue({
+              id: 'inv-1',
+              email: 'newmod@example.com',
+              role: 'MODERATOR',
+              provider: 'discord',
+              invitedBy: 'super-1',
+              reason: 'New mod',
+              createdAt: new Date('2026-11-24T12:00:00Z'),
+            }),
+          },
+          adminAuditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaClient;
+
+    const pendingRes = await grantStaffMember(prismaPending, {
+      email: 'NewMod@Example.com',
+      role: 'MODERATOR',
+      provider: 'discord',
+      reason: 'New mod',
+      actorUserId: 'super-1',
+      actorRole: 'SUPERADMIN',
+    });
+    expect(pendingRes.status).toBe('PENDING_INVITE');
+    if (pendingRes.status === 'PENDING_INVITE') {
+      expect(pendingRes.invite.email).toBe('newmod@example.com');
+      expect(pendingRes.invite.provider).toBe('discord');
+    }
+
+    const prismaActive = {
+      creatorProfile: {
+        findMany: vi.fn().mockResolvedValue([{ userId: 'existing-u1' }]),
+        findUnique: vi.fn().mockResolvedValue({
+          email: 'bob@example.com',
+          displayName: 'BobDisc',
+          handle: 'bob-disc',
+          authProvider: 'discord',
+        }),
+      },
+      staffMember: { findMany: vi.fn().mockResolvedValue([]) },
+      $transaction: vi.fn(async (fn: (tx: unknown) => unknown) =>
+        fn({
+          staffMember: {
+            findUnique: vi.fn().mockResolvedValue(null),
+            upsert: vi.fn().mockResolvedValue({
+              userId: 'existing-u1',
+              role: 'ADMIN',
+              email: 'bob@example.com',
+              displayName: 'BobDisc',
+              username: 'bob-disc',
+              authProvider: 'discord',
+            }),
+          },
+          staffInvite: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+          adminAuditLog: { create: vi.fn().mockResolvedValue({}) },
+        }),
+      ),
+    } as unknown as PrismaClient;
+
+    const activeRes = await grantStaffMember(prismaActive, {
+      email: 'bob@example.com',
+      role: 'ADMIN',
+      actorUserId: 'super-1',
+      actorRole: 'SUPERADMIN',
+    });
+    expect(activeRes.status).toBe('ACTIVE');
+    if (activeRes.status === 'ACTIVE') {
+      expect(activeRes.userId).toBe('existing-u1');
+      expect(activeRes.authProvider).toBe('discord');
+    }
   });
 });

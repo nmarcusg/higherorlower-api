@@ -45,8 +45,11 @@ export interface VerifiedCreator {
   /** Supabase user id (`user.id`) — used as the server-derived `creatorId`. */
   id: string;
   email?: string | null;
+  emailVerified?: boolean;
   displayName?: string | null;
+  username?: string | null;
   authProvider?: string | null;
+  authProviders?: string[];
 }
 
 /** Verifies an access token and returns the authenticated creator. */
@@ -95,11 +98,38 @@ export function createSupabaseVerifier(url: string, anonKey: string): CreatorVer
       (Array.isArray(user.identities) && typeof user.identities[0]?.provider === 'string'
         ? user.identities[0].provider
         : 'oauth');
+    const authProvidersSet = new Set<string>();
+    if (Array.isArray(appMeta.providers)) {
+      for (const p of appMeta.providers) {
+        if (typeof p === 'string' && p.trim()) authProvidersSet.add(p.toLowerCase());
+      }
+    }
+    if (Array.isArray(user.identities)) {
+      for (const idRow of user.identities) {
+        if (typeof idRow?.provider === 'string' && idRow.provider.trim()) {
+          authProvidersSet.add(idRow.provider.toLowerCase());
+        }
+      }
+    }
+    if (providerCandidate && providerCandidate !== 'oauth') {
+      authProvidersSet.add(providerCandidate.toLowerCase());
+    }
+    const emailVerified = Boolean(user.email) && (Boolean(user.email_confirmed_at) || meta.email_verified === true);
+    const username =
+      (typeof meta.preferred_username === 'string' && meta.preferred_username) ||
+      (typeof meta.user_name === 'string' && meta.user_name) ||
+      (providerCandidate.toLowerCase() === 'discord' && typeof meta.full_name === 'string'
+        ? meta.full_name
+        : null) ||
+      null;
     return {
       id: user.id,
       email: user.email ?? null,
+      emailVerified,
       displayName: displayNameCandidate ?? 'Creator',
+      username,
       authProvider: providerCandidate,
+      authProviders: Array.from(authProvidersSet),
     };
   };
 }

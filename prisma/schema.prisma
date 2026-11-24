@@ -272,14 +272,33 @@ model GameResult {
 }
 
 model StaffMember {
-  userId    String    @id
-  role      StaffRole
-  email     String?
-  grantedBy String?
-  createdAt DateTime  @default(now())
-  revokedAt DateTime?
+  userId       String    @id
+  role         StaffRole
+  email        String?
+  displayName  String?
+  username     String?
+  authProvider String?
+  grantedBy    String?
+  createdAt    DateTime  @default(now())
+  revokedAt    DateTime?
 
   @@map("staff_members")
+}
+
+model StaffInvite {
+  id          String    @id @default(uuid())
+  email       String    @unique
+  role        StaffRole
+  provider    String?
+  invitedBy   String
+  reason      String?
+  createdAt   DateTime  @default(now())
+  claimedAt   DateTime?
+  claimedById String?
+  revokedAt   DateTime?
+
+  @@index([email, revokedAt, claimedAt])
+  @@map("staff_invites")
 }
 
 model CreatorProfile {
