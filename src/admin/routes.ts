@@ -33,7 +33,12 @@ import {
   getAdminLiveOverview,
   lookupSession,
 } from './live';
-import { getAdminCatalogHealth, setAdminCatalogAccess } from './catalog';
+import {
+  getAdminCatalogHealth,
+  getAdminCatalogImageSyncStatus,
+  setAdminCatalogAccess,
+  startAdminCatalogImageSync,
+} from './catalog';
 import {
   getAdminSystemOverview,
   grantStaffMember,
@@ -513,6 +518,20 @@ export function createAdminRouter({
   router.get('/catalog', async (_req, res, next) => {
     try {
       res.json(await getAdminCatalogHealth(prisma, env));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/catalog/sync-images', (_req, res) => {
+    res.json(getAdminCatalogImageSyncStatus());
+  });
+
+  router.post('/catalog/sync-images', requireAdmin, (req, res, next) => {
+    try {
+      const { actorUserId, actorRole } = staffContextOf(res);
+      const status = startAdminCatalogImageSync(prisma, env, { actorUserId, actorRole });
+      res.status(202).json(status);
     } catch (err) {
       next(err);
     }

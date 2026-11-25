@@ -220,49 +220,56 @@ export async function ingestCatalogImages<T extends { imageUrl: string | null }>
       const sourceUrl = queue.shift();
       if (!sourceUrl) break;
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          const response = await fetchImpl(sourceUrl, {
-            signal: controller.signal,
-            headers: {
-              Accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8',
-              'User-Agent': 'HigherOrLowerCatalogBot/1.0',
-            },
-          });
-          if (!response.ok) {
-            failedCount += 1;
-            continue;
+        let response: Awaited<ReturnType<BinaryFetch>> | null = null;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          try {
+            response = await fetchImpl(sourceUrl, {
+              signal: controller.signal,
+              headers: {
+                Accept: 'image/webp,image/png,image/jpeg,image/*;q=0.8',
+                'User-Agent': 'HigherOrLowerCatalogBot/1.0 (https://higher-lower-mult.vercel.app)',
+              },
+            });
+          } finally {
+            clearTimeout(timer);
           }
-          const contentType = response.headers?.get('content-type') ?? '';
-          if (contentType && !contentType.toLowerCase().startsWith('image/')) {
-            failedCount += 1;
-            continue;
+          if (response.status !== 429 && response.status !== 503) break;
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
           }
-          const arrayBuffer = await response.arrayBuffer();
-          if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_SOURCE_IMAGE_BYTES) {
-            failedCount += 1;
-            continue;
-          }
-          const compressed = await compressImageLossless(Buffer.from(arrayBuffer), contentType);
-          const uploadTimeoutMs = Math.max(15_000, timeoutMs);
-          const publicUrl = await Promise.race([
-            uploader.upload(
-              `${compressed.sha256}.${compressed.extension}`,
-              compressed.buffer,
-              compressed.contentType,
-            ),
-            new Promise<never>((_, reject) => {
-              const uploadTimer = setTimeout(() => reject(new Error('Image upload timed out.')), uploadTimeoutMs);
-              uploadTimer.unref();
-            }),
-          ]);
-          resolvedBySource.set(sourceUrl, publicUrl);
-          compressedCount += 1;
-          savedBytes += Math.max(0, compressed.originalBytes - compressed.compressedBytes);
-        } finally {
-          clearTimeout(timer);
         }
+        if (!response || !response.ok) {
+          failedCount += 1;
+          continue;
+        }
+        const contentType = response.headers?.get('content-type') ?? '';
+        if (contentType && !contentType.toLowerCase().startsWith('image/')) {
+          failedCount += 1;
+          continue;
+        }
+        const arrayBuffer = await response.arrayBuffer();
+        if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > MAX_SOURCE_IMAGE_BYTES) {
+          failedCount += 1;
+          continue;
+        }
+        const compressed = await compressImageLossless(Buffer.from(arrayBuffer), contentType);
+        const uploadTimeoutMs = Math.max(15_000, timeoutMs);
+        const publicUrl = await Promise.race([
+          uploader.upload(
+            `${compressed.sha256}.${compressed.extension}`,
+            compressed.buffer,
+            compressed.contentType,
+          ),
+          new Promise<never>((_, reject) => {
+            const uploadTimer = setTimeout(() => reject(new Error('Image upload timed out.')), uploadTimeoutMs);
+            uploadTimer.unref();
+          }),
+        ]);
+        resolvedBySource.set(sourceUrl, publicUrl);
+        compressedCount += 1;
+        savedBytes += Math.max(0, compressed.originalBytes - compressed.compressedBytes);
       } catch {
         failedCount += 1;
       }
