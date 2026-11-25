@@ -122,6 +122,11 @@ export const revisionBodySchema = z
   .object({ expectedRevision: z.number().int().min(1) })
   .strict();
 
+/** Optional optimistic-concurrency revision guard passed cleanly in DELETE query string. */
+export const deletePlaysetQuerySchema = z.object({
+  expectedRevision: z.coerce.number().int().min(1).optional(),
+});
+
 export const reportPlaysetSchema = z
   .object({
     reason: z.enum(['OFFENSIVE', 'SEXUAL', 'SPAM', 'MISLEADING', 'COPYRIGHT', 'OTHER']),
@@ -133,4 +138,5 @@ export const reportPlaysetSchema = z
 export type CreateCreatorPlaysetBody = z.infer<typeof createCreatorPlaysetSchema>;
 export type UpdateCreatorPlaysetBody = z.infer<typeof updateCreatorPlaysetSchema>;
 export type RevisionBody = z.infer<typeof revisionBodySchema>;
+export type DeletePlaysetQuery = z.infer<typeof deletePlaysetQuerySchema>;
 export type ReportPlaysetBody = z.infer<typeof reportPlaysetSchema>;

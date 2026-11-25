@@ -445,7 +445,7 @@ describe('admin force-end / kick reflection, room preview (QA-27), and lobby rol
       settings: { mode: 'PVP_SPEED', roundCount: 5, roundDurationMs: 15_000, minPlayers: 2, maxPlayers: 12 },
       snapshot: { playsetId: 'system-movies', title: 'Movie Rating', metricName: 'TMDB vote average' },
       playset: { title: 'Movie Rating', metricName: 'TMDB vote average' },
-      createdAt: new Date('2026-11-25T00:00:00Z'),
+      createdAt: new Date(),
       startedAt: null,
       finishedAt: null,
       results: [

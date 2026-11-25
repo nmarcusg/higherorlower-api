@@ -13,7 +13,7 @@ import type { Env } from '../env';
 import type { EngineItem } from '../games/engine';
 import { ApiError } from '../middleware/error-handler';
 import { formatPlaysetDisplayValue } from './format';
-import { playsetMediaPublicPrefix } from './media';
+import { deleteStorageObject, playsetMediaPublicPrefix } from './media';
 import { computeAutoFlags } from './moderation';
 import {
   CREATOR_ITEMS_MAX,
@@ -678,8 +678,8 @@ export async function createCreatorPlayset(
       403,
       'PLAYSET_LIMIT_REACHED',
       limits.tier === 'PRO'
-        ? `You have reached the ${limits.maxPlaysets}-playset limit. Archive an unused playset to make room.`
-        : `Free accounts can hold up to ${limits.maxPlaysets} active playsets. Archive one or upgrade to Creator Pro for 25 slots.`,
+        ? `You have reached the ${limits.maxPlaysets}-playset limit. Archive or delete an unused playset to make room.`
+        : `Free accounts can hold up to ${limits.maxPlaysets} active playsets. Archive or delete one, or upgrade to Creator Pro for 25 slots.`,
     );
   }
 
@@ -691,7 +691,7 @@ export async function createCreatorPlayset(
         throw new ApiError(
           403,
           'FREE_TIER_DEVICE_LIMIT',
-          `This device has reached the Free tier limit of ${limits.maxPlaysets} active playsets across free accounts. Upgrade to Creator Pro to unlock 25 slots.`,
+          `This device has reached the Free tier limit of ${limits.maxPlaysets} active playsets across free accounts. Archive or delete a set, or upgrade to Creator Pro to unlock 25 slots.`,
         );
       }
     }
@@ -1008,4 +1008,107 @@ export async function archiveCreatorPlayset(
     throw ApiError.conflict('Playset changed since it was loaded.', 'REVISION_CONFLICT');
   }
   return getOwnedPlayset(prisma, creatorId, id);
+}
+
+/**
+ * `DELETE /me/playsets/:id` — permanently removes an owned playset (DRAFT, PUBLISHED, or ARCHIVED).
+ * Frees an active slot when the set was not already ARCHIVED, with no 24h cooldown.
+ */
+export async function deleteCreatorPlayset(
+  prisma: PrismaClient,
+  creatorId: string,
+  id: string,
+  expectedRevision?: number,
+  env?: Env,
+): Promise<{ deleted: true; id: string; freedSlot: boolean }> {
+  const existing = await prisma.playset.findFirst({
+    where: { id, creatorId },
+    select: {
+      id: true,
+      status: true,
+      revision: true,
+      moderationState: true,
+      items: { select: { mediaId: true } },
+    },
+  });
+  if (!existing) throw ApiError.notFound('Playset not found.');
+  if (existing.moderationState === 'REMOVED') {
+    throw new ApiError(
+      403,
+      'PLAYSET_REMOVED_BY_MODERATION',
+      'Moderator-removed playsets still count against your slots and cannot be deleted.',
+    );
+  }
+  if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+    throw ApiError.conflict('Playset changed since it was loaded.', 'REVISION_CONFLICT');
+  }
+
+  const candidateMediaIds = [
+    ...new Set(
+      (existing.items ?? [])
+        .map((item) => item.mediaId)
+        .filter((mediaId): mediaId is string => typeof mediaId === 'string' && mediaId.length > 0),
+    ),
+  ];
+
+  await prisma.$transaction(async (tx) => {
+    const current = await tx.playset.findFirst({
+      where: {
+        id,
+        creatorId,
+        ...(expectedRevision !== undefined ? { revision: expectedRevision } : {}),
+      },
+      select: { id: true },
+    });
+    if (!current) {
+      throw ApiError.conflict('Playset changed since it was loaded.', 'REVISION_CONFLICT');
+    }
+
+    const notifDelegate = (tx as unknown as { creatorNotification?: PrismaClient['creatorNotification'] }).creatorNotification;
+    if (notifDelegate) {
+      await notifDelegate.updateMany({
+        where: { userId: creatorId, playsetId: id },
+        data: { playsetId: null },
+      });
+    }
+
+    const sessionDelegate = (tx as unknown as { gameSession?: PrismaClient['gameSession'] }).gameSession;
+    if (sessionDelegate) {
+      await sessionDelegate.deleteMany({ where: { playsetId: id } });
+    }
+
+    await tx.playset.delete({ where: { id } });
+  });
+
+  if (candidateMediaIds.length > 0) {
+    try {
+      const itemDelegate = (prisma as unknown as { playsetItem?: PrismaClient['playsetItem'] }).playsetItem;
+      const mediaDelegate = (prisma as unknown as { uploadedMedia?: PrismaClient['uploadedMedia'] }).uploadedMedia;
+      if (itemDelegate && mediaDelegate) {
+        for (const mediaId of candidateMediaIds) {
+          const refs = await itemDelegate.count({ where: { mediaId } });
+          if (refs === 0) {
+            const media = await mediaDelegate.findFirst({
+              where: { id: mediaId, creatorId },
+              select: { id: true, storagePath: true },
+            });
+            if (media) {
+              await mediaDelegate.deleteMany({ where: { id: mediaId, creatorId } });
+              if (env) {
+                await deleteStorageObject(env, media.storagePath);
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Media cleanup after playset deletion is strictly best-effort.
+    }
+  }
+
+  return {
+    deleted: true,
+    id,
+    freedSlot: existing.status !== 'ARCHIVED',
+  };
 }

@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { computeAutoFlags, createPlaysetReport } from '../src/playsets/moderation';
 import {
+  archiveCreatorPlayset,
   createCreatorPlayset,
+  deleteCreatorPlayset,
   getPublishedPlayset,
   listPublishedPlaysets,
   loadSessionContent,
@@ -283,5 +285,150 @@ describe('creator slot caps (3 -> 25), anti-alt device pool & upload-only images
     await expect(
       publishCreatorPlayset(prismaRemoved, 'creator-1', 'removed-set', 1),
     ).rejects.toMatchObject({ statusCode: 403, code: 'PLAYSET_REMOVED_BY_MODERATION' });
+  });
+
+  it('allows permanent deletion of active or archived playsets without cooldown, blocks REMOVED, and frees slots for creating new sets', async () => {
+    let activeCount = 3;
+    const notifUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const sessionDeleteMany = vi.fn().mockResolvedValue({ count: 2 });
+    const playsetDelete = vi.fn(async () => {
+      activeCount -= 1;
+      return { id: 'set-active' };
+    });
+    const uploadedDeleteMany = vi.fn().mockResolvedValue({ count: 1 });
+
+    const tx = {
+      playset: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'set-active' }),
+        delete: playsetDelete,
+      },
+      creatorNotification: { updateMany: notifUpdateMany },
+      gameSession: { deleteMany: sessionDeleteMany },
+    };
+
+    const prismaActive = {
+      creatorProfile: {
+        findUnique: vi.fn().mockResolvedValue({ tier: 'FREE', maxPlaysets: 3, maxItemsPerSet: 50 }),
+      },
+      creatorDevice: { findMany: vi.fn().mockResolvedValue([]) },
+      playset: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'set-active',
+          status: 'PUBLISHED',
+          revision: 4,
+          moderationState: 'UNREVIEWED',
+          items: [{ mediaId: 'media-1' }],
+        }),
+        count: vi.fn(async () => activeCount),
+        create: vi.fn().mockResolvedValue({ id: 'new-set-id' }),
+      },
+      playsetItem: {
+        count: vi.fn().mockResolvedValue(0),
+      },
+      uploadedMedia: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'media-1', storagePath: 'creator-1/hash.webp' }),
+        deleteMany: uploadedDeleteMany,
+      },
+      $transaction: vi.fn(async (cb: (t: unknown) => Promise<unknown>) => cb(tx)),
+    } as unknown as PrismaClient;
+
+    // 3/3 active slots used -> creating fails with PLAYSET_LIMIT_REACHED
+    await expect(
+      createCreatorPlayset(
+        prismaActive,
+        'creator-1',
+        {
+          title: 'Fourth set blocked',
+          description: '',
+          metricName: 'Score',
+          metricUnit: 'pts',
+          items: fiveValidItems,
+        },
+        envWithStorage,
+      ),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'PLAYSET_LIMIT_REACHED' });
+
+    // Deleting active playset removes sessions, unlinks notifications, deletes set & orphaned media, and frees slot
+    const deleted = await deleteCreatorPlayset(prismaActive, 'creator-1', 'set-active', 4, envWithStorage);
+    expect(deleted).toEqual({ deleted: true, id: 'set-active', freedSlot: true });
+    expect(notifUpdateMany).toHaveBeenCalledWith({
+      where: { userId: 'creator-1', playsetId: 'set-active' },
+      data: { playsetId: null },
+    });
+    expect(sessionDeleteMany).toHaveBeenCalledWith({ where: { playsetId: 'set-active' } });
+    expect(playsetDelete).toHaveBeenCalledWith({ where: { id: 'set-active' } });
+    expect(uploadedDeleteMany).toHaveBeenCalledWith({
+      where: { id: 'media-1', creatorId: 'creator-1' },
+    });
+    expect(activeCount).toBe(2);
+
+    // Deleting an ARCHIVED set also succeeds without cooldown, with freedSlot: false
+    const txArchived = {
+      playset: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'set-archived' }),
+        delete: vi.fn().mockResolvedValue({ id: 'set-archived' }),
+      },
+      creatorNotification: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      gameSession: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+    };
+    const prismaArchived = {
+      playset: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'set-archived',
+          status: 'ARCHIVED',
+          revision: 2,
+          moderationState: 'APPROVED',
+          items: [],
+        }),
+      },
+      $transaction: vi.fn(async (cb: (t: unknown) => Promise<unknown>) => cb(txArchived)),
+    } as unknown as PrismaClient;
+    await expect(
+      deleteCreatorPlayset(prismaArchived, 'creator-1', 'set-archived', 2),
+    ).resolves.toEqual({ deleted: true, id: 'set-archived', freedSlot: false });
+
+    // Revision mismatch -> 409; Missing -> 404; Moderator REMOVED -> 403
+    await expect(
+      deleteCreatorPlayset(prismaArchived, 'creator-1', 'set-archived', 99),
+    ).rejects.toMatchObject({ statusCode: 409, code: 'REVISION_CONFLICT' });
+
+    const prismaMissing = {
+      playset: { findFirst: vi.fn().mockResolvedValue(null) },
+    } as unknown as PrismaClient;
+    await expect(deleteCreatorPlayset(prismaMissing, 'creator-1', 'missing')).rejects.toMatchObject({
+      statusCode: 404,
+    });
+
+    const prismaRemoved = {
+      playset: {
+        findFirst: vi.fn().mockResolvedValue({
+          id: 'set-removed',
+          status: 'PUBLISHED',
+          revision: 1,
+          moderationState: 'REMOVED',
+          items: [],
+        }),
+      },
+    } as unknown as PrismaClient;
+    await expect(
+      deleteCreatorPlayset(prismaRemoved, 'creator-1', 'set-removed', 1),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'PLAYSET_REMOVED_BY_MODERATION' });
+
+    // Confirm archiving still triggers 24h cooldown on Free tier while delete did not block anything
+    const prismaArchiveCooldown = {
+      creatorProfile: {
+        findUnique: vi.fn().mockResolvedValue({ tier: 'FREE', maxPlaysets: 3, maxItemsPerSet: 50 }),
+      },
+      playset: {
+        findFirst: vi
+          .fn()
+          .mockResolvedValueOnce({ id: 's2', status: 'DRAFT', moderationState: 'UNREVIEWED' })
+          .mockResolvedValueOnce({ id: 's1' }),
+      },
+    } as unknown as PrismaClient;
+    await expect(archiveCreatorPlayset(prismaArchiveCooldown, 'creator-1', 's2', 1)).rejects.toMatchObject({
+      statusCode: 429,
+      code: 'ARCHIVE_COOLDOWN',
+    });
   });
 });

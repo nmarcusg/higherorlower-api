@@ -6,6 +6,7 @@ import { createRequireCreator, type CreatorVerifier } from '../middleware/creato
 import { creatorRateLimit } from '../middleware/rate-limit';
 import {
   createCreatorPlaysetSchema,
+  deletePlaysetQuerySchema,
   listPlaysetsQuerySchema,
   playsetIdParamSchema,
   revisionBodySchema,
@@ -14,6 +15,7 @@ import {
 import {
   archiveCreatorPlayset,
   createCreatorPlayset,
+  deleteCreatorPlayset,
   getOwnedPlayset,
   listOwnedPlaysets,
   publishCreatorPlayset,
@@ -138,6 +140,21 @@ export function createCreatorPlaysetsRouter({
       const { expectedRevision } = revisionBodySchema.parse(req.body);
       const playset = await archiveCreatorPlayset(prisma, creatorIdOf(res), id, expectedRevision);
       res.json(playset);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/:id', async (req, res, next) => {
+    try {
+      const { id } = playsetIdParamSchema.parse(req.params);
+      const query = deletePlaysetQuerySchema.parse(req.query);
+      let expectedRevision = query.expectedRevision;
+      if (expectedRevision === undefined && req.body && typeof req.body === 'object') {
+        expectedRevision = revisionBodySchema.partial().parse(req.body).expectedRevision;
+      }
+      const result = await deleteCreatorPlayset(prisma, creatorIdOf(res), id, expectedRevision, env);
+      res.json(result);
     } catch (err) {
       next(err);
     }
